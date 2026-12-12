@@ -34,11 +34,14 @@ export interface EngineRuntimeState {
   lastRunAt: string | null;
 }
 
-export function createMarketMindRouter(workspaceRoot = process.cwd()): Router {
+export function createMarketMindRouter(
+  workspaceRoot = process.cwd(),
+  sharedMemoryStore?: DecisionMemoryStore,
+): Router {
   const router = express.Router();
   const state: EngineRuntimeState = {
     decisionStore: new Map<string, StructuredDecision>(),
-    memoryStore: new DecisionMemoryStore(),
+    memoryStore: sharedMemoryStore ?? new DecisionMemoryStore(),
     lastEvaluation: null,
     lastAblation: null,
     lastRunAt: null,

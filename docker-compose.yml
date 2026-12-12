@@ -1,0 +1,18 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: marketmind-postgres
+    environment:
+      POSTGRES_USER: marketmind
+      POSTGRES_PASSWORD: marketmind_dev_password
+      POSTGRES_DB: marketmind
+    ports:
+      - "5432:5432"
+    volumes:
+      - marketmind_pgdata:/var/lib/postgresql/data
+      - ./supabase/migrations/0001_canonical_schema.sql:/docker-entrypoint-initdb.d/01_canonical_schema.sql:ro
+      - ./supabase/migrations/0002_provenance_and_decisions.sql:/docker-entrypoint-initdb.d/02_provenance_and_decisions.sql:ro
+      - ./supabase/migrations/0003_rls_and_indexes.sql:/docker-entrypoint-initdb.d/03_rls_and_indexes.sql:ro
+
+volumes:
+  marketmind_pgdata:

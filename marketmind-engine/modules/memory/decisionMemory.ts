@@ -31,8 +31,12 @@ export class DecisionMemoryStore {
 
   constructor(options?: { persistenceFilePath?: string; workspaceRoot?: string }) {
     if (options?.persistenceFilePath) {
-      const root = options.workspaceRoot ?? process.cwd();
-      this.persistencePath = resolveSafeWorkspacePath(root, options.persistenceFilePath);
+      if (process.env.VERCEL) {
+        this.persistencePath = path.join('/tmp', 'marketmind_data', path.basename(options.persistenceFilePath));
+      } else {
+        const root = options.workspaceRoot ?? process.cwd();
+        this.persistencePath = resolveSafeWorkspacePath(root, options.persistenceFilePath);
+      }
       this.loadFromDiskIfExists();
     }
   }
@@ -55,12 +59,16 @@ export class DecisionMemoryStore {
 
   private persistToDisk(): void {
     if (!this.persistencePath) return;
-    fs.mkdirSync(path.dirname(this.persistencePath), { recursive: true });
-    fs.writeFileSync(
-      this.persistencePath,
-      JSON.stringify(Array.from(this.entries.values()), null, 2),
-      'utf-8',
-    );
+    try {
+      fs.mkdirSync(path.dirname(this.persistencePath), { recursive: true });
+      fs.writeFileSync(
+        this.persistencePath,
+        JSON.stringify(Array.from(this.entries.values()), null, 2),
+        'utf-8',
+      );
+    } catch {
+      // Non-fatal in read-only or ephemeral environments
+    }
   }
 
   public recordDecision(decision: StructuredDecision): DecisionMemoryEntry {
