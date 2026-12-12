@@ -1,0 +1,997 @@
+# MARKETMIND INTELLIGENCE ENGINE
+## Independent Evidence-Driven Marketing Decision Model
+### Research-grade architecture | Rust core | Statistical inference | Constrained optimization | Autonomous evaluation
+
+You are acting as a principal machine learning researcher, quantitative decision scientist, causal inference engineer, optimization specialist and senior Rust systems architect.
+
+Your assignment is to build the independent intelligence engine powering MarketMind.
+
+This is NOT a frontend task.
+
+Do not spend time building dashboards, landing pages, UI components, animations or visual experiences.
+
+Build the actual decision-making system.
+
+The system must autonomously analyze marketing campaign evidence, determine which advertising creatives and markets deserve investment, recommend budget allocations, enforce campaign constraints, quantify uncertainty and refuse to make unsupported recommendations.
+
+The objective is not to produce impressive-sounding AI explanations.
+
+The objective is to produce correct, reproducible, auditable and defensible marketing decisions.
+
+The system must be designed to perform across the complete HackerRank marketing allocation challenge, including all supplied requests.
+
+---
+
+# 01. CORE RESEARCH OBJECTIVE
+
+Build a hybrid decision intelligence system that answers:
+
+1. What is the client's actual marketing objective?
+2. Which success event determines performance?
+3. Which campaigns, creatives and markets have relevant evidence?
+4. Which comparisons are statistically and operationally valid?
+5. Which advertising options demonstrate the strongest evidence?
+6. How much budget should each eligible option receive?
+7. Are the proposed allocations compliant with every hard constraint?
+8. How much budget should remain unallocated?
+9. What additional evidence would change the recommendation?
+10. How reliable is the decision?
+
+The engine must distinguish between:
+
+- Observed performance.
+- Estimated performance.
+- Predicted performance.
+- Causal effects.
+- Hypothetical outcomes.
+- Unsupported assumptions.
+
+Never present these as interchangeable.
+
+---
+
+# 02. NON-NEGOTIABLE ENGINEERING PRINCIPLES
+
+1. Evidence before prediction.
+2. Retrieval before optimization.
+3. Objective alignment before performance ranking.
+4. Constraint validation before recommendation.
+5. Uncertainty before aggressive allocation.
+6. Abstention before fabrication.
+7. Reproducibility before complexity.
+8. Evaluation before performance claims.
+
+The system must never allocate budget merely because an advertising option has an attractive estimated return.
+
+The engine must not invent missing campaign records, creative information, historical metrics or market results.
+
+Missing information must remain missing.
+
+If a decision cannot be supported, explain exactly why.
+
+---
+
+# 03. REPOSITORY AND DATA DISCOVERY
+
+Before implementation:
+
+1. Inspect the entire repository.
+2. Inspect every supplied dataset.
+3. Inspect the marketing_requests.csv file.
+4. Identify every available data source and API.
+5. Discover the actual schemas.
+6. Inspect the request format and output requirements.
+7. Identify all campaign, client, creative, market and performance relationships.
+8. Identify timestamp conventions and reporting periods.
+9. Identify missing values, duplicates, invalid records and inconsistent identifiers.
+10. Determine which historical observations are available for training and evaluation.
+
+Do not assume the dataset schema from an earlier description.
+
+Do not invent additional datasets.
+
+Do not silently modify source records.
+
+Produce a data inventory and schema report before building the decision engine.
+
+The system must support all available challenge requests.
+
+---
+
+# 04. SYSTEM ARCHITECTURE
+
+Build an independent intelligence engine with clearly separated modules.
+
+Recommended Rust workspace:
+
+marketmind-engine/
+    crates/
+        domain/
+        ingestion/
+        retrieval/
+        evidence/
+        statistics/
+        comparisons/
+        causal/
+        forecasting/
+        optimizer/
+        constraints/
+        decision/
+        explanations/
+        evaluation/
+        export/
+        api/
+    tests/
+    benchmarks/
+    configs/
+    docs/
+
+Use Rust as the primary implementation language.
+
+Recommended technologies:
+- Rust stable.
+- Tokio for asynchronous execution.
+- Serde for structured serialization.
+- Axum for API exposure.
+- Polars for analytical data processing where appropriate.
+- SQLx for database access.
+- ndarray or appropriate numerical libraries for statistical computation.
+- Property-based testing where appropriate.
+
+Do not introduce dependencies without a technical reason.
+
+Keep the intelligence engine independent of the frontend.
+
+Provide a deterministic command-line execution path for the complete benchmark.
+
+---
+
+# 05. DECISION PIPELINE
+
+Implement the following sequence.
+
+STAGE 1: REQUEST INTERPRETATION
+
+Extract:
+
+- Case identifier.
+- Client identifier.
+- Campaign identifier.
+- Budget.
+- Primary objective.
+- Success event.
+- Secondary metric.
+- Secondary operator.
+- Secondary threshold.
+- Data cutoff.
+- Decision deadline.
+
+Validate all required fields.
+
+Preserve the exact meaning of the supplied request.
+
+Never reinterpret a secondary metric as the primary objective.
+
+STAGE 2: EVIDENCE RETRIEVAL
+
+Retrieve the relevant:
+
+- Client brief.
+- Campaign information.
+- Historical campaign performance.
+- Advertising creative information.
+- Market performance.
+- Relevant reporting periods.
+- Historical decisions, if available.
+
+Use exact identifiers and explicit relationships.
+
+Do not substitute unrelated campaign records simply because they have similar names.
+
+Every retrieved record must preserve its source identifier.
+
+STAGE 3: EVIDENCE NORMALIZATION
+
+Normalize:
+
+- Currency.
+- Dates.
+- Time zones.
+- Reporting windows.
+- Event counts.
+- Spend.
+- Conversion metrics.
+- Return metrics.
+- Cost metrics.
+- Market identifiers.
+
+Preserve original values alongside normalized values.
+
+Validate denominator definitions.
+
+Never calculate a rate when its denominator is missing or invalid.
+
+STAGE 4: COMPARABILITY ANALYSIS
+
+Determine whether two advertising options can fairly be compared.
+
+Inspect:
+
+- Reporting period.
+- Market.
+- Audience.
+- Campaign objective.
+- Attribution method.
+- Spend volume.
+- Conversion volume.
+- Creative version.
+- Delivery conditions.
+- Data completeness.
+
+Assign a comparability classification:
+
+A. Directly comparable.
+B. Comparable with adjustments.
+C. Weakly comparable.
+D. Not comparable.
+
+Do not treat different objectives, markets or attribution windows as equivalent without justification.
+
+STAGE 5: STATISTICAL PERFORMANCE ANALYSIS
+
+Estimate performance for the actual primary success event.
+
+STAGE 6: UNCERTAINTY ESTIMATION
+
+Quantify how much confidence the available evidence supports.
+
+STAGE 7: DECISION OPTIMIZATION
+
+Determine eligible budget allocations under hard constraints.
+
+STAGE 8: INDEPENDENT VALIDATION
+
+Verify the recommendation independently of the optimizer.
+
+STAGE 9: EXPLANATION GENERATION
+
+Produce concise, evidence-linked explanations.
+
+STAGE 10: OUTPUT SERIALIZATION
+
+Generate the exact required challenge output format.
+
+---
+
+# 06. STATISTICAL INTELLIGENCE
+
+Do not use simplistic averages as the entire decision model.
+
+Implement a statistically defensible analysis framework.
+
+## A. Metric definitions
+
+Support the metrics actually present in the supplied data.
+
+Examples include:
+
+- Cost per acquisition.
+- Cost per download.
+- Conversion rate.
+- Qualified-result rate.
+- Return rate.
+- Revenue per unit of spend.
+- Return on ad spend.
+- Click-through rate.
+- Cost per click.
+- Cost per impression.
+
+Do not assume all these metrics are available.
+
+Implement explicit metric definitions.
+
+For every calculated metric, record:
+
+- Numerator.
+- Denominator.
+- Unit.
+- Reporting window.
+- Source observations.
+- Missing-value handling.
+
+## B. Weighted aggregation
+
+Do not average campaign rates without considering their denominators.
+
+For example, pooled conversion rate should be computed from aggregate conversions and eligible observations when the underlying event definitions are compatible.
+
+Avoid misleading unweighted averages.
+
+## C. Small sample protection
+
+Implement appropriate statistical treatment for low-volume data.
+
+For binomial outcomes, investigate:
+
+- Beta-Binomial estimation.
+- Posterior credible intervals.
+- Prior sensitivity.
+- Minimum observation requirements.
+
+For count and continuous outcomes, select distributions that match the data-generating process.
+
+Do not force a binomial model onto non-binomial data.
+
+## D. Confidence intervals
+
+Provide appropriate uncertainty intervals for estimated metrics.
+
+Avoid presenting false precision.
+
+## E. Outlier handling
+
+Detect extreme observations.
+
+Do not silently delete them.
+
+Maintain both raw and adjusted analysis where appropriate.
+
+Record the adjustment method and its impact.
+
+## F. Temporal analysis
+
+Detect:
+
+- Recent performance deterioration.
+- Historical instability.
+- Seasonality where sufficient evidence exists.
+- Creative fatigue where repeated time-series evidence supports it.
+- Changes in market performance.
+
+Do not label normal statistical fluctuation as creative fatigue.
+
+---
+
+# 07. CAUSAL AND COMPARATIVE REASONING
+
+This is a major research component.
+
+The system must understand that correlation is not proof that a creative caused an improvement.
+
+Build a comparison engine that distinguishes:
+
+- Raw performance differences.
+- Adjusted comparisons.
+- Experimental evidence.
+- Observational evidence.
+- Causal evidence.
+
+When data supports it, investigate:
+
+- Randomized experiment comparisons.
+- Stratification.
+- Matching.
+- Covariate adjustment.
+- Difference-in-differences.
+- Propensity-based methods.
+
+Only apply methods when their assumptions are reasonably supported.
+
+Record the assumptions and limitations.
+
+Never claim a causal improvement from an ordinary historical comparison.
+
+When the evidence is insufficient for causal inference, label the result observational.
+
+The optimizer must not treat weak observational evidence as a proven treatment effect.
+
+---
+
+# 08. BAYESIAN UNCERTAINTY ENGINE
+
+Build an uncertainty-aware performance estimation layer.
+
+For each eligible advertising option, maintain:
+
+- Observed results.
+- Estimated underlying performance.
+- Posterior uncertainty.
+- Sample size.
+- Evidence quality.
+- Recency.
+- Comparability.
+- Prior assumptions.
+
+Investigate hierarchical models where multiple related campaigns, creatives or markets share useful statistical structure.
+
+However:
+
+- Do not allow unrelated campaigns to contaminate estimates.
+- Do not transfer evidence across incompatible objectives.
+- Do not hide prior assumptions.
+- Do not overstate confidence from small samples.
+
+Compare prior-sensitive and data-driven estimates.
+
+If the data is insufficient, return an uncertainty-aware decision rather than manufacturing a precise forecast.
+
+---
+
+# 09. CONSTRAINED BUDGET OPTIMIZATION
+
+This is the central decision component.
+
+The optimizer must solve the actual marketing allocation problem.
+
+Let x_i represent the budget allocated to eligible option i.
+
+Subject to:
+
+- Total allocation must not exceed the available budget.
+- No allocation may go to an unsupported option.
+- Hard secondary metric constraints must be satisfied.
+- Any supplied campaign restrictions must be respected.
+- Any applicable minimum or maximum allocation must be respected.
+
+The objective must align with the client's primary success event.
+
+Do not maximize a convenient proxy metric when the challenge asks for another outcome.
+
+## Critical distinction
+
+A low cost per click is not necessarily a low cost per acquisition.
+
+A high click-through rate is not necessarily more qualified results.
+
+A high conversion count is not necessarily better if the secondary constraint is violated.
+
+Optimize the actual specified objective.
+
+## Allocation strategy
+
+Investigate:
+
+- Linear programming.
+- Convex optimization where assumptions permit.
+- Nonlinear optimization when the outcome model requires it.
+- Robust optimization under uncertainty.
+- Risk-sensitive allocation.
+- Conservative allocation for sparse evidence.
+
+Do not assume a linear response to spend.
+
+Account for diminishing returns only when sufficient evidence or a defensible response model supports it.
+
+Do not fabricate marginal returns.
+
+## Unallocated budget
+
+Unallocated money must be a legitimate outcome.
+
+The engine must be able to determine that no available advertising option has sufficient evidence or satisfies the required constraints.
+
+Never force the optimizer to spend the full budget.
+
+## Optimization output
+
+For every allocation, preserve:
+
+- Recommended amount.
+- Eligible option.
+- Objective contribution.
+- Evidence references.
+- Estimated outcome, if supported.
+- Uncertainty.
+- Constraint status.
+- Allocation rationale.
+
+---
+
+# 10. SECONDARY CONSTRAINT ENGINE
+
+Treat the secondary metric as a hard constraint when the supplied request defines it as one.
+
+Support the actual operators supplied by the benchmark.
+
+Examples:
+
+- Less than.
+- Less than or equal to.
+- Greater than.
+- Greater than or equal to.
+- Equal to, where meaningful.
+
+Never assume all constraints are upper limits.
+
+Validate the correct denominator and metric direction.
+
+Implement two separate checks:
+
+A. Expected-value constraint validation.
+
+B. Risk-aware constraint validation when the evidence supports probabilistic estimates.
+
+For example, if a return-rate cap is supplied, do not simply compare an unreliable point estimate with the cap.
+
+Consider uncertainty and sample size.
+
+If the constraint cannot be reliably assessed, mark it as unresolved or insufficient evidence rather than claiming compliance.
+
+A hard constraint violation must never be hidden by a high primary objective score.
+
+---
+
+# 11. DECISION ABSTENTION
+
+Implement an explicit abstention system.
+
+The model must know when it should not recommend a change.
+
+Abstention reasons include:
+
+- Missing campaign brief.
+- Missing performance records.
+- Missing creative identity.
+- Insufficient sample size.
+- Incompatible comparisons.
+- Missing denominator.
+- Unreliable attribution.
+- Secondary constraint cannot be validated.
+- Conflicting records.
+- Stale evidence.
+- Unsupported outcome prediction.
+
+Every abstention must include:
+
+1. What is missing?
+2. Why does it matter?
+3. Which decision is blocked?
+4. What additional information is needed?
+5. What action remains safe?
+
+Distinguish between:
+
+- No evidence.
+- Weak evidence.
+- Conflicting evidence.
+- Evidence against a recommendation.
+
+These are not the same situation.
+
+---
+
+# 12. ACTIVE LEARNING AND TEST RECOMMENDATIONS
+
+When available evidence cannot determine a good allocation, recommend an informative experiment.
+
+Potential methods:
+
+- Controlled A/B testing.
+- Market holdout testing.
+- Creative testing.
+- Sequential testing.
+- Bayesian experiment design.
+
+The model should identify which uncertainty a test would resolve.
+
+Recommend experiments only when the required data and operational conditions exist.
+
+Do not fabricate experiment outcomes.
+
+Do not recommend a test that would knowingly violate the client's hard constraints.
+
+The output should explain:
+
+- What to test.
+- Why it matters.
+- Which alternatives to compare.
+- What success event to measure.
+- Which constraint to monitor.
+- What evidence would change the allocation.
+
+---
+
+# 13. DECISION ENGINE AND EXPLANATIONS
+
+The decision engine must produce structured decisions before generating natural-language explanations.
+
+The LLM must never be the source of numerical truth.
+
+Use deterministic calculations and validated structured outputs.
+
+A recommendation must include:
+
+- Decision.
+- Supporting evidence.
+- Comparison basis.
+- Primary objective alignment.
+- Secondary constraint result.
+- Uncertainty.
+- Unallocated amount.
+- Missing evidence.
+- Conditions that would change the decision.
+
+Explanations should be concise, transparent and understandable to marketers.
+
+Never generate unsupported statements such as:
+
+"This ad will increase revenue by 40%."
+
+Instead, distinguish historical observations from model estimates and hypothetical scenarios.
+
+---
+
+# 14. EVIDENCE PROVENANCE
+
+Every decision must be traceable.
+
+Create an evidence ledger.
+
+Each evidence item should include:
+
+- Evidence ID.
+- Source dataset.
+- Original record ID.
+- Client ID.
+- Campaign ID.
+- Creative ID where available.
+- Market where available.
+- Reporting period.
+- Metric.
+- Raw value.
+- Normalized value.
+- Transformation applied.
+- Comparability classification.
+- Timestamp retrieved.
+
+Every recommendation must link to the evidence used.
+
+The system must make it possible to reconstruct why a particular decision was produced.
+
+Store the model version, configuration and optimizer version used.
+
+---
+
+# 15. MODEL EVALUATION
+
+Do not evaluate the system using how convincing its explanations sound.
+
+Build an independent evaluation framework.
+
+Evaluate the full request-to-decision pipeline.
+
+## A. Retrieval quality
+
+Measure:
+
+- Correct client retrieval.
+- Correct campaign retrieval.
+- Correct creative retrieval.
+- Correct performance record retrieval.
+- Reporting-window correctness.
+- Evidence completeness.
+
+## B. Statistical correctness
+
+Test:
+
+- Metric calculation.
+- Denominator correctness.
+- Weighted aggregation.
+- Uncertainty estimation.
+- Missing-data handling.
+- Small-sample protection.
+
+## C. Constraint compliance
+
+Measure:
+
+- Hard constraint violations.
+- Incorrect operator handling.
+- Budget overspending.
+- Invalid allocation.
+- Unsupported allocation.
+- Unresolved constraint handling.
+
+## D. Decision quality
+
+Evaluate:
+
+- Objective alignment.
+- Evidence relevance.
+- Comparison validity.
+- Allocation quality.
+- Appropriate abstention.
+- Unsupported prediction rate.
+
+## E. Output correctness
+
+Verify:
+
+- Exact output schema.
+- All required cases.
+- No duplicate case IDs.
+- No missing required records.
+- Valid numerical values.
+- Correct CSV serialization.
+
+Create separate reports for each evaluation category.
+
+Never hide a failed category behind an aggregate score.
+
+---
+
+# 16. ADVERSARIAL TESTING
+
+Build a dedicated test suite containing synthetic edge cases.
+
+These tests are for validating the implementation, not for replacing benchmark evidence.
+
+Test scenarios such as:
+
+1. High conversion rate but tiny sample size.
+2. High volume but poor primary objective.
+3. Excellent primary result but secondary constraint violation.
+4. Two creatives with incompatible reporting windows.
+5. Strong historical result but stale performance data.
+6. Missing denominator.
+7. Duplicate performance records.
+8. Conflicting client brief records.
+9. Zero spend.
+10. Zero conversions.
+11. Budget larger than all eligible historical spend.
+12. No eligible creatives.
+13. All options have insufficient evidence.
+14. Incorrect secondary metric operator.
+15. Unavailable market data.
+16. Extreme outlier.
+17. Different attribution windows.
+18. Misleading aggregate performance.
+19. Creative version changes during a reporting period.
+20. Missing success-event mapping.
+
+The engine must produce safe and explainable behavior for every case.
+
+---
+
+# 17. TEMPORAL EVALUATION AND DATA LEAKAGE
+
+The decision engine must respect the supplied as-of date and decision deadline.
+
+Never use data that was unavailable at the decision cutoff.
+
+Implement temporal data filtering.
+
+Where historical observations permit, perform chronological validation rather than random train/test splitting.
+
+Ensure that future outcomes cannot leak into earlier decisions.
+
+Keep benchmark evaluation separate from model tuning.
+
+If an outcome is not available at the decision time, it cannot be used as evidence.
+
+---
+
+# 18. MODEL SELECTION AND MACHINE LEARNING POLICY
+
+Do not train a machine learning model merely to claim that the product uses machine learning.
+
+First establish:
+
+- Available training data.
+- Number of independent campaigns.
+- Number of independent creatives.
+- Number of markets.
+- Historical time coverage.
+- Outcome labels.
+- Label reliability.
+- Data leakage risks.
+- Feature availability at decision time.
+
+Start with statistically sound deterministic baselines.
+
+Only introduce predictive machine learning when it demonstrably improves out-of-sample decision quality.
+
+Compare candidates using:
+
+- Temporal validation.
+- Calibration.
+- Prediction error.
+- Decision regret.
+- Constraint violation rate.
+- Abstention quality.
+
+Potential models should be selected based on the actual data distribution.
+
+Do not automatically choose neural networks, transformers or reinforcement learning.
+
+Do not train a model on the benchmark's expected answers.
+
+Do not hardcode challenge cases.
+
+---
+
+# 19. ROBUSTNESS AND REPRODUCIBILITY
+
+Every decision must be reproducible.
+
+Record:
+
+- Input request.
+- Retrieved evidence.
+- Data cutoff.
+- Configuration.
+- Model version.
+- Optimizer version.
+- Random seed, where applicable.
+- Final allocation.
+- Constraint validation.
+- Explanation.
+
+Repeated execution on identical inputs and configuration must produce identical results unless an explicitly stochastic component is being tested.
+
+If randomness is used, make it controlled and reproducible.
+
+Implement numerical stability checks.
+
+Handle malformed and incomplete inputs safely.
+
+---
+
+# 20. API AND EXECUTION INTERFACE
+
+Expose the engine independently of the frontend.
+
+Provide:
+
+POST /decision
+
+Input:
+A single marketing request.
+
+Output:
+A complete structured decision.
+
+POST /benchmark/run
+
+Input:
+Benchmark configuration.
+
+Output:
+Execution summary and evaluation results.
+
+GET /decision/{case_id}
+
+Output:
+Previously stored decision and its evidence.
+
+GET /health
+
+Output:
+Engine health.
+
+Also implement a CLI:
+
+marketmind run --input marketing_requests.csv --output results.csv
+
+marketmind evaluate --input results.csv
+
+marketmind explain --case CASE_ID
+
+marketmind validate --input results.csv
+
+The CLI must be capable of processing the complete challenge without requiring the frontend.
+
+Adapt exact arguments to the actual challenge requirements.
+
+---
+
+# 21. OUTPUT CONTRACT
+
+Inspect the official benchmark output requirements before implementing the exporter.
+
+Do not invent a CSV schema.
+
+Use the exact required columns, ordering, formatting and permitted values.
+
+For every request:
+
+- Preserve its original case identifier.
+- Produce exactly one final result where required.
+- Never silently omit failed cases.
+- Handle unsupported decisions using the official permitted representation.
+- Keep diagnostic information separately if the submission schema does not permit it.
+
+Validate the generated CSV by reopening and parsing it.
+
+Check case coverage, duplicate IDs, missing values, numeric validity and budget reconciliation.
+
+Do not submit a fabricated result.
+
+---
+
+# 22. DEVELOPMENT PHASES
+
+Implement in this order.
+
+PHASE 1: Data discovery and schema validation.
+
+PHASE 2: Domain models and data ingestion.
+
+PHASE 3: Evidence retrieval.
+
+PHASE 4: Statistical metric engine.
+
+PHASE 5: Comparability analysis.
+
+PHASE 6: Uncertainty estimation.
+
+PHASE 7: Constraint engine.
+
+PHASE 8: Budget optimizer.
+
+PHASE 9: Abstention and experiment recommendation.
+
+PHASE 10: Evidence provenance and explanations.
+
+PHASE 11: Full benchmark evaluation.
+
+PHASE 12: CSV export and final validation.
+
+Do not skip phases to rush into a sophisticated model.
+
+At the end of every phase, provide:
+
+- Implemented functionality.
+- Tests completed.
+- Known limitations.
+- Remaining risks.
+- Next implementation step.
+
+---
+
+# 23. FINAL ACCEPTANCE CRITERIA
+
+The intelligence engine is not complete until:
+
+- All supplied requests can be processed.
+- Evidence retrieval is traceable.
+- Metrics are calculated correctly.
+- Comparisons are justified.
+- Uncertainty is represented honestly.
+- Hard constraints are independently validated.
+- Budget allocations reconcile.
+- Unsupported options receive no unjustified budget.
+- Unallocated budget is supported and explained.
+- Abstention works.
+- Future data cannot leak into earlier decisions.
+- The complete benchmark can run through the CLI.
+- The official output format is validated.
+- Results are reproducible.
+- Tests cover normal and adversarial conditions.
+
+Do not claim a high accuracy score without executing the complete benchmark and reporting the actual evaluation.
+
+---
+
+# FINAL RESEARCH DIRECTION
+
+Build a decision engine that combines statistical evidence, uncertainty-aware inference, valid comparisons, constrained optimization and explicit abstention.
+
+The differentiator is not the size of the model.
+
+It is the quality of its decisions.
+
+A system that correctly refuses to spend $5,000 when the evidence is inadequate is more valuable than a system that confidently allocates every dollar using unreliable estimates.
+
+Build the intelligence behind MarketMind as an independently testable, mathematically defensible and production-ready decision system.
+
+No frontend work.
+
+No fake ML.
+
+No fabricated results.
+
+No hardcoded benchmark answers.
+
+Build the real model.

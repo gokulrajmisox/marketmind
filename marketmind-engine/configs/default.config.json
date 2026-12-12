@@ -1,0 +1,53 @@
+{
+  "engineVersion": "2.0.0",
+  "modelVersion": "bayesian-response-risk-v2.0",
+  "optimizerVersion": "marginal-risk-opt-v2.0",
+  "randomSeed": 42,
+  "statistics": {
+    "confidenceLevel": 0.95,
+    "minSampleSize": 10,
+    "minConfirmedOutcomesDefault": 5,
+    "outlierIqrMultiplier": 1.5,
+    "outlierMadZThreshold": 3.5,
+    "stalenessMaxDays": 30,
+    "fatigueMinPeriods": 4,
+    "fatigueSlopeZThreshold": -1.96
+  },
+  "bayesian": {
+    "betaPriorAlpha": 1.0,
+    "betaPriorBeta": 1.0,
+    "gammaPriorAlpha": 1.0,
+    "gammaPriorBeta": 1.0,
+    "hierarchicalShrinkageEnabled": true,
+    "minGroupSizeForHierarchy": 3,
+    "priorSensitivityAlphaMultipliers": [0.5, 1.0, 2.0]
+  },
+  "constraints": {
+    "riskComplianceMinProbability": 0.9,
+    "likelyFeasibleMinProbability": 0.7,
+    "atRiskMinProbability": 0.5,
+    "requireResolvedAuditForHardGate": true,
+    "enforceWorstCaseWhenAuditUnresolved": true
+  },
+  "responseModeling": {
+    "minPeriodsForCurve": 4,
+    "minSpendCvForCurve": 0.15,
+    "minR2ImprovementOverLinear": 0.03,
+    "maxSafeExtrapolationMultiplier": 1.5
+  },
+  "experimentation": {
+    "targetPower": 0.8,
+    "alpha": 0.05,
+    "defaultMdeRelative": 0.25
+  },
+  "optimization": {
+    "mode": "risk_adjusted",
+    "marginalStepUsd": 1,
+    "conservativeSpendCapRatio": 1.5,
+    "riskAversionLambda": 0.5,
+    "requirePositiveNetValue": true,
+    "allowUnallocatedBudget": true,
+    "minAllocationUsd": 1.0,
+    "currencyPrecision": 2
+  }
+}

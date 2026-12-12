@@ -1,0 +1,6 @@
+{
+  "name": "MarketMind Intelligence Engine",
+  "description": "Independent evidence-driven marketing decision engine with statistical inference, causal comparison, Bayesian uncertainty, hard constraint validation, constrained budget optimization, and explicit abstention.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
