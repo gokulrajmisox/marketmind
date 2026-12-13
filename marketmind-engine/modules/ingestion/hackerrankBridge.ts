@@ -457,7 +457,6 @@ export async function loadMountedHackerrankDataset(workspaceRoot: string): Promi
   const workedPlans = new Map<string, WorkedSamplePlan>();
   for (const outPath of [
     path.join(datasetDir, 'sample_output.csv'),
-    path.resolve(datasetDir, '../output.csv'),
   ]) {
     if (!fs.existsSync(outPath)) continue;
     const { rows } = parseCsv(fs.readFileSync(outPath, 'utf-8'));

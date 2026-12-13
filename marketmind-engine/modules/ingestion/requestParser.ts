@@ -87,7 +87,39 @@ export function classifyRequestFamily(q: string): string {
   return 'custom_operational_decision';
 }
 
-export function parseInlineFacts(question: string): InlineRequestFacts {
+const MONTH_INDEX: Record<string, number> = {
+  january: 1,
+  february: 2,
+  march: 3,
+  april: 4,
+  may: 5,
+  june: 6,
+  july: 7,
+  august: 8,
+  september: 9,
+  october: 10,
+  november: 11,
+  december: 12,
+};
+
+export function parseMonthDayToIsoDate(monthDayText: string, referenceIso?: string): string | undefined {
+  const m = monthDayText.trim().match(/^([A-Za-z]+)\s+(\d{1,2})$/);
+  if (!m) return undefined;
+  const monthNum = MONTH_INDEX[m[1].toLowerCase()];
+  const dayNum = Number(m[2]);
+  if (!monthNum || !Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) return undefined;
+  let year = 2026;
+  if (referenceIso && ISO_DATE_RE.test(referenceIso)) {
+    const [refY, refM, refD] = referenceIso.split('-').map(Number);
+    year = refY;
+    if (monthNum < refM - 6 || (monthNum === 1 && refM === 12 && dayNum < refD)) {
+      year = refY + 1;
+    }
+  }
+  return `${year}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+}
+
+export function parseInlineFacts(question: string, asOf?: string): InlineRequestFacts {
   const mentionedAdIds = Array.from(new Set(question.match(/\bad_\d+\b/g) ?? [])).sort();
   const mentionedDeliveryIds = Array.from(new Set(question.match(/\bdelivery_\d+\b/g) ?? [])).sort();
 
@@ -222,11 +254,29 @@ export function parseInlineFacts(question: string): InlineRequestFacts {
     };
   }
 
+  // Stated test result / review deadline in request prompt (e.g., "report by January 31", "by the February 25 readout", "review is on December 13")
+  const explicitIsoMatch = question.match(/(?:can\s+(?:report|settle)|settled\s+result|result)\s+by\s+(\d{4}-\d{2}-\d{2})/i);
+  const monthDayDeadlineMatch =
+    question.match(/(?:can\s+(?:report|settle)|settled\s+result)\s+by\s+([A-Z][a-z]+\s+\d{1,2})/i) ??
+    question.match(/by\s+the\s+([A-Z][a-z]+\s+\d{1,2})\s+(?:readout|review)/i) ??
+    question.match(/the\s+([A-Z][a-z]+\s+\d{1,2})\s+result\s+deadline/i) ??
+    question.match(/review\s+is\s+on\s+([A-Z][a-z]+\s+\d{1,2})/i);
+  const statedTestResultDeadline = explicitIsoMatch
+    ? explicitIsoMatch[1]
+    : monthDayDeadlineMatch
+      ? parseMonthDayToIsoDate(monthDayDeadlineMatch[1], asOf)
+      : undefined;
+
   // A/B test media + setup fee requirement
   let testBudgetRequirement: InlineTestBudgetRequirement | undefined;
-  const testMediaMatch = question.match(
-    /requires at least \$(\d+(?:\.\d+)?) of media per arm(?: plus a one-time \$(\d+(?:\.\d+)?) setup fee)?/i,
-  );
+  const testMediaMatch =
+    question.match(
+      /requires at least \$(\d+(?:\.\d+)?) of media per arm(?: plus a one-time \$(\d+(?:\.\d+)?) setup fee)?/i,
+    ) ??
+    question.match(
+      /reserve an experiment at \$(\d+(?:\.\d+)?) of media (?:per|for each) arm(?: plus a one-time \$(\d+(?:\.\d+)?) setup fee)?/i,
+    ) ??
+    question.match(/against the \$(\d+(?:\.\d+)?)-per-arm minimum/i);
   if (testMediaMatch) {
     const marketMatch = question.match(/separate test slot in ([A-Za-z\s–-]+?) using the balance/i);
     testBudgetRequirement = {
@@ -234,6 +284,7 @@ export function parseInlineFacts(question: string): InlineRequestFacts {
       arms: 2,
       setupFeeUsd: testMediaMatch[2] ? Number(testMediaMatch[2]) : 0,
       testMarket: marketMatch ? marketMatch[1].trim() : undefined,
+      statedResultDeadline: statedTestResultDeadline,
     };
   }
 
@@ -250,6 +301,7 @@ export function parseInlineFacts(question: string): InlineRequestFacts {
     perMarketSecondaryLimitPct,
     unresolvedAuditCohort,
     testBudgetRequirement,
+    statedTestResultDeadline,
     fullBudgetAlternatives: /reservations are full-budget alternatives/i.test(question),
     completeBlockOnly: /Book at most one complete block at its signed amount/i.test(question),
     requiresZeroSecondaryMisroutes: /Require zero live-mode misroutes/i.test(question),
@@ -325,7 +377,7 @@ export function validateAndParseRequest(row: RawMarketingRequestRow): MarketingR
     secondaryMetric,
     secondaryOperator,
     secondaryLimitPct,
-    inlineFacts: parseInlineFacts(question),
+    inlineFacts: parseInlineFacts(question, asOf),
   };
 }
 

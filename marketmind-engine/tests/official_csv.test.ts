@@ -8,8 +8,10 @@ import {
   buildCampaignPerformanceCsv,
   buildDecisionHistoryCsv,
   buildOfficialOutputRowFromDecision,
+  extractCanonicalScopeId,
   OFFICIAL_HACKERRANK_OUTPUT_HEADERS,
   OfficialOutputRow,
+  runDeterministicOfficialCsvPipeline,
   serializeOfficialOutputCsv,
   validateOfficialOutputCsvFile,
   validateOfficialOutputCsvString,
@@ -259,4 +261,92 @@ test('Large CSV ingestion, serialization, file write, reopen, and validation (2,
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Scored 500-case pipeline emits canonical scope_id, 96 analyzed A/B tests, comparison_id refs, and test budget/deadline feasibility', async () => {
+  const dataset = await loadMountedHackerrankDataset(process.cwd());
+  assert.ok(dataset);
+  const scoredCsv = fs.readFileSync(path.resolve(process.cwd(), 'dataset', 'marketing_requests.csv'), 'utf-8');
+  const summary = runDeterministicOfficialCsvPipeline({
+    inputCsvContent: scoredCsv,
+    sourceName: 'marketing_requests.csv',
+    datasetVersion: 'scored',
+    dataset,
+  });
+
+  assert.equal(summary.outputValidation.valid, true, JSON.stringify(summary.outputValidation, null, 2));
+  assert.equal(summary.casesProcessed, 500);
+  assert.equal(extractCanonicalScopeId('Twin Cities (scope_1379)'), 'scope_1379');
+
+  let nonCanonicalDmCount = 0;
+  let analyzedCasesCount = 0;
+  let missingComparisonRefCount = 0;
+  let fitsBudgetCasesCount = 0;
+  let fitsDeadlineCasesCount = 0;
+
+  const { parseCsv } = await import('../modules/ingestion/csvParser');
+  const parsed = parseCsv(summary.csvContent);
+  const byCase = new Map(parsed.rows.map((r) => [r.case_id, r]));
+
+  for (const row of parsed.rows) {
+    const dms = JSON.parse(row.decision_metrics_json) as Array<{ scope?: { scope_id?: string } }>;
+    for (const dm of dms) {
+      const sid = String(dm?.scope?.scope_id ?? '');
+      if (!/^scope_\d+$/.test(sid)) nonCanonicalDmCount++;
+    }
+    const comps = JSON.parse(row.comparisons_json) as Array<Record<string, unknown>>;
+    const refs = JSON.parse(row.evidence_refs_json) as Array<{ source_id?: string }>;
+    const refIds = new Set(refs.map((r) => String(r.source_id ?? '')));
+
+    const analyzed = comps.filter((c) => c.status === 'analyzed');
+    if (analyzed.length > 0) {
+      analyzedCasesCount++;
+      for (const a of analyzed) {
+        const compId = String(a.comparison_id ?? '');
+        if (!compId || !refIds.has(compId)) missingComparisonRefCount++;
+      }
+    }
+    if (comps.some((c) => c.status === 'proposed' && 'fits_budget' in c)) {
+      fitsBudgetCasesCount++;
+    }
+    if (comps.some((c) => c.status === 'proposed' && 'fits_deadline' in c)) {
+      fitsDeadlineCasesCount++;
+    }
+  }
+
+  assert.equal(nonCanonicalDmCount, 0, 'Expected zero non-canonical scope_id values in decision_metrics_json');
+  assert.equal(analyzedCasesCount, 96, `Expected all 96 scored A/B cases analyzed, got ${analyzedCasesCount}`);
+  assert.equal(missingComparisonRefCount, 0, 'Expected every analyzed comparison_id to be cited in evidence_refs_json');
+  assert.ok(fitsBudgetCasesCount >= 18, `Expected >= 18 fits_budget cases, got ${fitsBudgetCasesCount}`);
+  assert.equal(fitsDeadlineCasesCount, 6, `Expected 6 fits_deadline cases, got ${fitsDeadlineCasesCount}`);
+
+  // Verify pooling and pending semantics on specific edge A/B cases
+  const c161Comps = JSON.parse(byCase.get('case_161')!.comparisons_json) as Array<{ finding?: string }>;
+  assert.ok(c161Comps[0]?.finding?.includes('delivery_648+delivery_649'), 'Expected pooled delivery citation for case_161');
+  const c58Comps = JSON.parse(byCase.get('case_58')!.comparisons_json) as Array<{ finding?: string }>;
+  assert.ok(c58Comps[0]?.finding?.includes('pending'), 'Expected pending outcome citation for case_58');
+
+  // Verify exact test pricing + schedule math on paired & deadline cases
+  const checkProp = (cid: string) =>
+    (JSON.parse(byCase.get(cid)!.comparisons_json) as Array<Record<string, unknown>>).find((c) => c.status === 'proposed')!;
+  assert.equal(checkProp('case_50').estimated_cost_usd, 50);
+  assert.equal(checkProp('case_50').fits_budget, true);
+  assert.equal(checkProp('case_50').fits_deadline, true);
+  assert.equal(checkProp('case_88').estimated_cost_usd, 50);
+  assert.equal(checkProp('case_88').fits_budget, false);
+  assert.equal(checkProp('case_88').fits_deadline, true);
+  assert.equal(checkProp('case_138').estimated_cost_usd, 46);
+  assert.equal(checkProp('case_138').fits_budget, true);
+  assert.equal(checkProp('case_138').fits_deadline, true);
+  assert.equal(checkProp('case_426').estimated_cost_usd, 46);
+  assert.equal(checkProp('case_426').fits_budget, true);
+  assert.equal(checkProp('case_426').fits_deadline, false);
+  assert.equal(checkProp('case_433').estimated_cost_usd, 22);
+  assert.equal(checkProp('case_433').fits_budget, true);
+  assert.equal(checkProp('case_433').fits_deadline, true);
+  assert.equal(checkProp('case_459').fits_deadline, false);
+  assert.equal(checkProp('case_91').estimated_cost_usd, 48);
+  assert.equal(checkProp('case_91').fits_budget, false);
+  assert.equal(checkProp('case_113').estimated_cost_usd, 48);
+  assert.equal(checkProp('case_113').fits_budget, true);
 });

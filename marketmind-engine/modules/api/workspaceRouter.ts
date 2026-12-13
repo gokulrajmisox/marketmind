@@ -22,12 +22,16 @@ import {
   buildDecisionHistoryCsv,
   buildEvaluationResultsCsv,
   buildOfficialOutputRowFromDecision,
+  buildTraceRecordFromOutputRow,
+  extractCanonicalScopeId,
   OFFICIAL_HACKERRANK_OUTPUT_HEADERS,
   OfficialOutputRow,
   runOfficialCsvPipelineWithGenAi,
+  ScoredAgentTraceRecord,
   serializeOfficialOutputCsv,
   validateOfficialOutputCsvString,
 } from '../export/officialCsvExporter';
+import { mergeAndEnrichComparisonsForRequest } from '../experiments/abComparisonAnalyzer';
 import {
   createGeminiUsageLedger,
   renderUsageReportMarkdown,
@@ -522,7 +526,7 @@ export async function createWorkspaceRouter(
       unallocUsd = engineDecision.unallocatedUsd;
       decisionMetrics = engineDecision.optionEvaluations.map((ev) => ({
         ad_variant_id: ev.adId,
-        scope: { scope_id: ev.market },
+        scope: { scope_id: extractCanonicalScopeId(ev.market, ev.optionId) },
         spend_usd: ev.totalSpendUsd,
         qualifying_outcomes: ev.totalConfirmedOutcomes,
         primary: {
@@ -556,7 +560,7 @@ export async function createWorkspaceRouter(
           decision_rule: engineDecision.experimentRecommendation.evidenceThatWouldChangeDecision,
         });
       }
-      evidenceRefs = engineDecision.provenanceLedger.slice(0, 12).map((p) => ({
+      evidenceRefs = engineDecision.provenanceLedger.slice(0, 16).map((p) => ({
         sourceId: p.originalRecordId,
         sourceTable: p.sourceDataset,
         detail: `${p.metric}: ${p.rawValue ?? 'n/a'}`,
@@ -568,6 +572,30 @@ export async function createWorkspaceRouter(
     const val = validateAllocations(req, allocs, ds);
     const allocated = val.totalAllocatedUsd;
     unallocUsd = val.unallocatedBudgetUsd;
+
+    if (!worked) {
+      const merged = mergeAndEnrichComparisonsForRequest({
+        dataset: ds,
+        request: req,
+        availableForTestUsd: unallocUsd,
+        rawEngineProposed: comparisons.filter((c) => c.status === 'proposed'),
+      });
+      if (merged.comparisons.length > 0) {
+        comparisons = merged.comparisons;
+      }
+      if (merged.analyzedEvidenceRefs.length > 0) {
+        const existingIds = new Set(evidenceRefs.map((e) => e.sourceId));
+        const abRefs = merged.analyzedEvidenceRefs
+          .filter((r) => !existingIds.has(r.source_id))
+          .map((r) => ({
+            sourceId: r.source_id,
+            sourceTable: 'ab_tests',
+            detail: r.detail,
+            reportingPeriod: `<= ${req.asOf}`,
+          }));
+        evidenceRefs = [...abRefs, ...evidenceRefs].slice(0, 24);
+      }
+    }
     const category = classifyCategory(allocs, unallocUsd, req.budgetUsd, creativeRecs, comparisons, rationale);
     const summary =
       allocs.length === 0
@@ -1051,28 +1079,28 @@ export async function createWorkspaceRouter(
     const dbScope = dbScopeFor(req);
     const persistedMap = await repo.getLatestDecisionsMap(dbScope);
 
-    // Load original challenge CSV rows so unmodified v1 challenge metrics/recs/comparisons remain aligned
+    // Load worked reference CSV rows strictly for sample scope
     const csvRowsByCase = new Map<string, Record<string, string>>();
-    for (const candidatePath of [
-      path.resolve(dataset.datasetDir, '../output.csv'),
-      path.join(dataset.datasetDir, 'output.csv'),
-      path.join(dataset.datasetDir, 'sample_output.csv'),
-    ]) {
-      if (!fs.existsSync(candidatePath)) continue;
-      const parsed = parseCsv(fs.readFileSync(candidatePath, 'utf-8'));
-      for (const r of parsed.rows) {
-        const cid = (r.case_id ?? '').trim();
-        if (cid && !csvRowsByCase.has(cid)) csvRowsByCase.set(cid, r);
+    if (safeScope === 'sample') {
+      const sampleOutPath = path.join(dataset.datasetDir, 'sample_output.csv');
+      if (fs.existsSync(sampleOutPath)) {
+        const parsed = parseCsv(fs.readFileSync(sampleOutPath, 'utf-8'));
+        for (const r of parsed.rows) {
+          const cid = (r.case_id ?? '').trim();
+          if (cid && !csvRowsByCase.has(cid)) csvRowsByCase.set(cid, r);
+        }
       }
     }
 
     const useLlm = Boolean(opts?.useLlm && runtimeGeminiLedger.apiConfigured);
     const runUsageLedger = createGeminiUsageLedger(process.env);
     const rows: OfficialOutputRow[] = new Array(requests.length);
+    const traceRecords: ScoredAgentTraceRecord[] = [];
 
     if (useLlm) {
       const llmCfg = loadDefaultConfig();
       const concurrency = Math.max(1, Math.min(8, opts?.concurrency ?? 6));
+      const traceBuf: ScoredAgentTraceRecord[] = new Array(requests.length);
       let nextIdx = 0;
       const worker = async () => {
         while (true) {
@@ -1080,7 +1108,6 @@ export async function createWorkspaceRouter(
           if (i >= requests.length) break;
           const mReq = requests[i];
           const dec = resolveDecisionForRequest(mReq, persistedMap, dbScope.tenantId);
-          const baseRow = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
           const caseStore = buildCaseEvidenceStore(dataset, mReq);
           const engDec = runDecisionEngine(mReq, caseStore, {
             statistics: { ...llmCfg.statistics, stalenessMaxDays: 3650 },
@@ -1091,17 +1118,34 @@ export async function createWorkspaceRouter(
             dataset,
             tracker: runUsageLedger,
           });
-          rows[i] = {
-            ...baseRow,
-            creative_recommendations_json:
+          const row = buildOfficialOutputRowFromDecision({
+            request: mReq,
+            decision: dec,
+            dataset,
+            rationaleOverride: synth.rationale,
+            creativeRecommendationsOverride:
               synth.creativeRecommendations && synth.creativeRecommendations.length > 0
-                ? JSON.stringify(synth.creativeRecommendations)
-                : baseRow.creative_recommendations_json,
-            rationale: synth.rationale || baseRow.rationale,
-          };
+                ? (synth.creativeRecommendations as unknown as Array<Record<string, unknown>>)
+                : null,
+          });
+          rows[i] = row;
+          traceBuf[i] = buildTraceRecordFromOutputRow({
+            request: mReq,
+            row,
+            provider: synth.usedGenAi ? runUsageLedger.provider : 'local_deterministic_fallback',
+            model: synth.modelUsed ?? runUsageLedger.modelName,
+            usedGenAi: synth.usedGenAi,
+            usedMultimodalMedia: synth.usedMultimodalMedia,
+            inputTokens: synth.inputTokens,
+            outputTokens: synth.outputTokens,
+            totalTokens: synth.totalTokens,
+            estimatedCostUsd: synth.estimatedCostUsd,
+            fallbackReason: synth.fallbackReason ?? null,
+          });
         }
       };
       await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      traceRecords.push(...traceBuf);
 
       runtimeGeminiLedger.provider = runUsageLedger.provider;
       runtimeGeminiLedger.modelName = runUsageLedger.modelName;
@@ -1115,6 +1159,25 @@ export async function createWorkspaceRouter(
       runtimeGeminiLedger.estimatedCostUsd =
         Math.round((runtimeGeminiLedger.estimatedCostUsd + runUsageLedger.estimatedCostUsd) * 1_000_000) /
         1_000_000;
+      for (const [mKey, mRow] of Object.entries(runUsageLedger.byModel)) {
+        const prev = runtimeGeminiLedger.byModel[mKey] ?? {
+          callsCompleted: 0,
+          multimodalImageCalls: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          estimatedCostUsd: 0,
+        };
+        runtimeGeminiLedger.byModel[mKey] = {
+          callsCompleted: prev.callsCompleted + mRow.callsCompleted,
+          multimodalImageCalls: prev.multimodalImageCalls + mRow.multimodalImageCalls,
+          inputTokens: prev.inputTokens + mRow.inputTokens,
+          outputTokens: prev.outputTokens + mRow.outputTokens,
+          totalTokens: prev.totalTokens + mRow.totalTokens,
+          estimatedCostUsd:
+            Math.round((prev.estimatedCostUsd + mRow.estimatedCostUsd) * 1_000_000) / 1_000_000,
+        };
+      }
       runtimeGeminiLedger.lastUpdatedAt = runUsageLedger.lastUpdatedAt;
     } else {
       for (let i = 0; i < requests.length; i++) {
@@ -1122,6 +1185,7 @@ export async function createWorkspaceRouter(
         const dec = resolveDecisionForRequest(mReq, persistedMap, dbScope.tenantId);
         const origCsv = csvRowsByCase.get(mReq.caseId);
         const canReuseOrigCsv =
+          safeScope === 'sample' &&
           dec.versionNumber === 1 &&
           Boolean(origCsv?.allocations_json) &&
           (() => {
@@ -1145,7 +1209,7 @@ export async function createWorkspaceRouter(
           })();
 
         if (canReuseOrigCsv && origCsv) {
-          const base = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
+          const base = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec, dataset });
           rows[i] = {
             case_id: mReq.caseId,
             allocations_json: origCsv.allocations_json,
@@ -1158,7 +1222,7 @@ export async function createWorkspaceRouter(
             rationale: dec.rationale || origCsv.rationale || base.rationale,
           };
         } else {
-          rows[i] = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
+          rows[i] = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec, dataset });
         }
       }
     }
@@ -1192,6 +1256,7 @@ export async function createWorkspaceRouter(
       csvContent,
       previewRows: rows.slice(0, 6),
       usageLedger: runUsageLedger,
+      traceRecords,
     };
   }
 
@@ -2136,9 +2201,29 @@ export async function createWorkspaceRouter(
         res.setHeader('X-MarketMind-Row-Count', String(built.validation.rowCount));
         res.setHeader('X-MarketMind-Schema-Version', built.validation.schemaVersion);
         if (useLlm) {
+          if (scopeParam !== 'sample' && built.traceRecords.length > 0 && !process.env.VERCEL) {
+            try {
+              const evalDir = path.resolve(dataset.datasetDir, '../evaluation');
+              fs.mkdirSync(evalDir, { recursive: true });
+              fs.writeFileSync(
+                path.join(evalDir, 'scored_agent_traces.jsonl'),
+                built.traceRecords.map((t) => JSON.stringify(t)).join('\n') + '\n',
+                'utf-8',
+              );
+              const usageMd = renderUsageReportMarkdown({
+                ledger: runtimeGeminiLedger,
+                requestsProcessed: built.validation.rowCount ?? built.traceRecords.length,
+              });
+              fs.writeFileSync(path.resolve(dataset.datasetDir, '../usage_report.md'), usageMd, 'utf-8');
+              fs.writeFileSync(path.join(evalDir, 'usage_report.md'), usageMd, 'utf-8');
+            } catch {
+              // Ignore write errors on read-only serverless filesystems
+            }
+          }
           res.setHeader('X-MarketMind-Gemini-Calls', String(built.usageLedger.callsCompleted));
           res.setHeader('X-MarketMind-Gemini-Tokens', String(built.usageLedger.totalTokens));
           res.setHeader('X-MarketMind-Gemini-Cost-Usd', String(built.usageLedger.estimatedCostUsd));
+          res.setHeader('X-MarketMind-Trace-Count', String(built.traceRecords.length));
         }
         res.send(built.csvContent);
       } catch (err) {

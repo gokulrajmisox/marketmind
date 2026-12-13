@@ -336,25 +336,25 @@ cp .env.example .env   # Configure DATABASE_URL, MARKETMIND_JWT_SECRET, CORS_ALL
 npm run db:migrate
 ```
 
-### 4. Reproduce Official `output.csv`, Usage Report & Run Verification Suites
+### 4. Reproduce Official `output.csv`, Traces, Usage Report & Run Verification Suites
 ```bash
-# Single command to reproduce output.csv and usage_report.md from mounted dataset/
-npm run marketmind -- run --input dataset/marketing_requests.csv --output output.csv --format official --usageOut usage_report.md
+# Single command to reproduce output.csv, scored_agent_traces.jsonl, and usage_report.md from mounted dataset/
+npm run marketmind -- run --input dataset/marketing_requests.csv --output output.csv --format official --usageOut usage_report.md --traceOut evaluation/scored_agent_traces.jsonl
 
 # Validate output.csv against official 8-column contract
 npm run marketmind -- validate --input output.csv --requests dataset/marketing_requests.csv --format official
 
 # Run full verification suites
-npm test                                  # 67/67 backend, @google/genai, adversarial, security, persistence & benchmark tests
+npm test                                  # 68/68 backend, @google/genai, A/B comparison, adversarial, security, persistence & benchmark tests
 npm --prefix frontend run lint            # TypeScript strict check (0 errors)
 npm --prefix frontend run test:unit       # 12/12 frontend unit tests
 npm run marketmind -- benchmark validate  # Verify benchmark safety & anti-leakage gates
 ```
 
 ### 5. Comparison Logic, Evaluator Architecture & Cost / Nondeterminism Notes
-- **Comparison & Experiment Logic:** `comparisons.ts` (`assessAllOptionComparability`) evaluates 12 comparability dimensions (objective, success event, attribution window, creative version stability, data freshness, tracking quality, market, audience); `causalEngine.ts` isolates A/B arms where audience/placement/offer/spend match; `experimentEngine.ts` designs statistically powered follow-up tests (`powerAnalysis`, EVSI/VoI) when evidence is insufficient.
-- **Evaluator Logic:** Runs all 500 scored requests through `runDecisionEngine` (`stalenessMaxDays: 3650`, temporal cutoff `<= as_of`), recomputes secondary ratios & `BigInt` micro-USD budget reconciliation (`allocated + unallocated === budget`), audits 12 integrity checks (`auditDecisionIndependently`), and writes per-case verdicts (`Evidence Check`, `Reasoning Check`, `Decision Check`) to `evaluation/evaluation.md`.
-- **Nondeterminism & Cost Notes:** Core Bayesian posteriors, secondary constraint feasibility gates, concave marginal budget optimization, and `output.csv` numerical allocations/caps are **100% deterministic**. When `GEMINI_API_KEY` is set, `@google/genai` (`gemini-3.5-flash-lite` default) performs multimodal image/copy inspection and narrative rationale synthesis only (with `temperature: 0.1` and strict causal-claim filtering); without `GEMINI_API_KEY`, it falls back cleanly to deterministic summaries (`0` tokens, `$0.00` cost, tracked in `usage_report.md`).
+- **Comparison & Experiment Logic:** `abComparisonAnalyzer.ts` joins `ab_tests.sqlite -> delivery_report.sqlite -> case_scopes.sqlite` filtered strictly at `reported_on <= as_of`, pooling multi-delivery arms (`delivery_648+delivery_649`, etc.), evaluating primary/secondary outcomes & limit compliance per arm, citing `comparison_id` in `evidence_refs_json` (`96/96` completed A/B test cases), and computing test cost (`estimated_cost_usd`, `available_for_test_usd`, `fits_budget`) plus schedule deadline feasibility (`fits_deadline`) on proposed tests (`20` `fits_budget` cases, `6` `fits_deadline` cases). `comparisons.ts` (`assessAllOptionComparability`) evaluates 12 comparability dimensions; `causalEngine.ts` isolates randomized A/B arms; `experimentEngine.ts` computes statistical power & EVSI/VoI.
+- **Evaluator Logic:** Runs all 500 scored requests through `runDecisionEngine` (`stalenessMaxDays: 3650`, temporal cutoff `<= as_of`), recomputes canonical `scope_id` (`scope_\d+`) in `decision_metrics_json`, secondary ratios, and `BigInt` micro-USD budget reconciliation (`allocated + unallocated === budget`), audits 12 integrity checks (`auditDecisionIndependently`), and writes per-case verdicts (`Evidence Check`, `Reasoning Check`, `Decision Check`) to `evaluation.md` and `evaluation/evaluation.md`.
+- **Nondeterminism & Cost Notes:** Core Bayesian posteriors, secondary constraint feasibility gates, A/B arm rollups, test cost/deadline checks, concave marginal budget optimization, and `output.csv` numerical allocations/caps are **100% deterministic**. When `GEMINI_API_KEY` is set, `@google/genai` (`gemini-3.5-flash-lite` default) performs multimodal image/copy inspection and narrative rationale synthesis only (with `temperature: 0.1` and strict causal-claim filtering); without `GEMINI_API_KEY`, it falls back cleanly to deterministic summaries (`0` tokens, `$0.00` cost, tracked in `usage_report.md` and `evaluation/scored_agent_traces.jsonl`).
 
 ---
 

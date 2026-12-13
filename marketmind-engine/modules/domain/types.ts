@@ -166,7 +166,9 @@ export interface InlineTestBudgetRequirement {
   minMediaPerArmUsd: number;
   arms: number;
   setupFeeUsd: number;
+  totalExplicitCostUsd?: number;
   testMarket?: string;
+  statedResultDeadline?: string;
 }
 
 export interface InlineRequestFacts {
@@ -179,6 +181,7 @@ export interface InlineRequestFacts {
   perMarketSecondaryLimitPct?: number;
   unresolvedAuditCohort?: InlineUnresolvedAuditCohort;
   testBudgetRequirement?: InlineTestBudgetRequirement;
+  statedTestResultDeadline?: string;
   fullBudgetAlternatives: boolean;
   completeBlockOnly: boolean;
   requiresZeroSecondaryMisroutes: boolean;

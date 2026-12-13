@@ -90,6 +90,7 @@ export interface CreativeRecommendationSynthesis {
 export interface GenAiSynthesisResult {
   usedGenAi: boolean;
   usedMultimodalMedia: boolean;
+  modelUsed?: string;
   rationale: string;
   creativeRecommendations: CreativeRecommendationSynthesis[] | null;
   inputTokens: number;
@@ -416,9 +417,6 @@ export async function synthesizeCreativeAndRationaleWithGenAi(params: {
   params.tracker.provider = 'google-gemini';
   params.tracker.modelName = primaryModel;
   params.tracker.apiConfigured = true;
-  if (relevantMediaImages.length > 0) {
-    params.tracker.multimodalImageCalls += 1;
-  }
 
   let activeModelUsed = primaryModel;
   try {
@@ -479,6 +477,9 @@ export async function synthesizeCreativeAndRationaleWithGenAi(params: {
     const costUsd = computeModelTokenCostUsd(activeModelUsed, inputTokens, outputTokens);
 
     params.tracker.callsCompleted += 1;
+    if (relevantMediaImages.length > 0) {
+      params.tracker.multimodalImageCalls += 1;
+    }
     params.tracker.inputTokens += inputTokens;
     params.tracker.outputTokens += outputTokens;
     params.tracker.totalTokens += totalTokens;
@@ -550,6 +551,7 @@ export async function synthesizeCreativeAndRationaleWithGenAi(params: {
     return {
       usedGenAi: true,
       usedMultimodalMedia: relevantMediaImages.length > 0,
+      modelUsed: activeModelUsed,
       rationale: safeRationale,
       creativeRecommendations: creativeRecs,
       inputTokens,
@@ -567,6 +569,7 @@ export async function synthesizeCreativeAndRationaleWithGenAi(params: {
     return {
       usedGenAi: false,
       usedMultimodalMedia: false,
+      modelUsed: activeModelUsed,
       rationale: params.decision.explanation.summary,
       creativeRecommendations: null,
       inputTokens: 0,

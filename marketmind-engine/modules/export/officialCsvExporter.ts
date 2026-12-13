@@ -1,9 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { MarketingRequest, StructuredDecision } from '../domain/types';
 import { buildCaseEvidenceStore, MountedHackerrankDataset } from '../ingestion/hackerrankBridge';
 import { parseCsvDetailed, serializeSafeCsv } from '../ingestion/csvParser';
 import { CsvIngestionReport, ingestMarketingRequestsCsv } from '../ingestion/csvIngestion';
+import {
+  extractCanonicalScopeId,
+  mergeAndEnrichComparisonsForRequest,
+} from '../experiments/abComparisonAnalyzer';
 import {
   formatMicroUsdCsv,
   fromMicroUsd,
@@ -89,6 +94,33 @@ export interface OfficialCsvValidationReport {
   sha256: string;
 }
 
+export { extractCanonicalScopeId };
+
+export interface ScoredAgentTraceRecord {
+  case_id: string;
+  campaign_id: string;
+  client_id: string;
+  as_of: string;
+  provider: string;
+  model: string;
+  used_gen_ai: boolean;
+  used_multimodal_media: boolean;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  allocations_count: number;
+  allocated_budget_usd: number;
+  unallocated_budget_usd: number;
+  decision_metrics_count: number;
+  analyzed_comparisons_count: number;
+  proposed_comparisons_count: number;
+  evidence_refs_count: number;
+  creative_recommendations_count: number;
+  fallback_reason: string | null;
+  timestamp: string;
+}
+
 export interface OfficialBatchExecutionSummary {
   datasetVersion: string;
   ingestion: Omit<CsvIngestionReport, 'validRequests'>;
@@ -102,15 +134,13 @@ export interface OfficialBatchExecutionSummary {
   csvContent: string;
   previewRows: OfficialOutputRow[];
   usageLedger?: GeminiUsageLedger;
+  traceCount?: number;
   executedAt: string;
   elapsedMs: number;
 }
 
 function normalizeScopeIdFromMarket(market: string, optionId: string): string {
-  const match = market.match(/\((scope_\d+)\)/);
-  if (match) return match[1];
-  const parts = optionId.split('__');
-  return parts[1] || market || 'scope_unknown';
+  return extractCanonicalScopeId(market, optionId);
 }
 
 /**
@@ -120,10 +150,11 @@ function normalizeScopeIdFromMarket(market: string, optionId: string): string {
 export function buildOfficialOutputRowFromDecision(params: {
   request: MarketingRequest;
   decision: DecisionVersionRecord | StructuredDecision;
+  dataset?: MountedHackerrankDataset | null;
   rationaleOverride?: string;
   creativeRecommendationsOverride?: Array<Record<string, unknown>> | null;
 }): OfficialOutputRow {
-  const { request, decision } = params;
+  const { request, decision, dataset } = params;
 
   const isWorkspaceRec = 'allocations' in decision && 'unallocatedBudgetUsd' in decision;
   let allocItems: OfficialAllocationItem[];
@@ -137,17 +168,25 @@ export function buildOfficialOutputRowFromDecision(params: {
     const ws = decision as DecisionVersionRecord;
     allocItems = ws.allocations.map((a) => ({
       ad_variant_id: a.adId,
-      scope: { scope_id: a.scopeId },
+      scope: { scope_id: extractCanonicalScopeId(a.scopeId) },
       allocation_usd: fromMicroUsd(toMicroUsd(a.allocationUsd), 4),
     }));
-    decisionMetrics = ws.decisionMetrics ?? [];
-    creativeRecs = ws.creativeRecommendations ?? [];
+    decisionMetrics = (ws.decisionMetrics ?? []).map((entry) => {
+      const scObj = (entry.scope ?? {}) as Record<string, unknown>;
+      const rawScopeId = String(scObj.scope_id ?? '');
+      const fallbackOption = entry.ad_variant_id ? `${entry.ad_variant_id}__${rawScopeId}` : undefined;
+      return {
+        ...entry,
+        scope: { scope_id: extractCanonicalScopeId(rawScopeId, fallbackOption) },
+      };
+    });
+    creativeRecs = params.creativeRecommendationsOverride ?? ws.creativeRecommendations ?? [];
     comparisons = ws.comparisons ?? [];
     evidenceRefs = (ws.evidenceRefs ?? []).map((e) => ({
       source_id: e.sourceId,
       detail: e.detail,
     }));
-    rationale = ws.rationale || ws.summary;
+    rationale = params.rationaleOverride ?? (ws.rationale || ws.summary);
   } else {
     const eng = decision as StructuredDecision;
     allocItems = eng.allocations.map((a) => ({
@@ -220,6 +259,27 @@ export function buildOfficialOutputRowFromDecision(params: {
   }
   const unallocMicro = budgetMicro - allocSumMicro;
   const safeUnallocMicro = unallocMicro < 0n ? 0n : unallocMicro;
+  const unallocUsdNumber = fromMicroUsd(safeUnallocMicro, 4);
+
+  // Enrich comparisons with completed A/B tests (reported_on <= as_of) and proposed test cost/deadline feasibility
+  // while preserving official sample worked plans cleanly
+  const isWorkedPlan = Boolean(dataset?.workedPlans.has(request.caseId));
+  if (!isWorkedPlan && (dataset || request.inlineFacts.testBudgetRequirement)) {
+    const merged = mergeAndEnrichComparisonsForRequest({
+      dataset: dataset ?? null,
+      request,
+      availableForTestUsd: unallocUsdNumber,
+      rawEngineProposed: comparisons.filter((c) => c.status === 'proposed'),
+    });
+    if (merged.comparisons.length > 0) {
+      comparisons = merged.comparisons;
+    }
+    if (merged.analyzedEvidenceRefs.length > 0) {
+      const existingIds = new Set(evidenceRefs.map((e) => e.source_id));
+      const newRefs = merged.analyzedEvidenceRefs.filter((r) => !existingIds.has(r.source_id));
+      evidenceRefs = [...newRefs, ...evidenceRefs].slice(0, 24);
+    }
+  }
 
   return {
     case_id: request.caseId,
@@ -383,6 +443,11 @@ export function validateOfficialOutputCsvString(
           for (const m of val as Array<Record<string, unknown>>) {
             const prim = m?.primary as Record<string, unknown> | undefined;
             const sec = m?.secondary as Record<string, unknown> | undefined;
+            const scObj = m?.scope as Record<string, unknown> | undefined;
+            const dmScopeId = String(scObj?.scope_id ?? '').trim();
+            if (!dmScopeId || !/^scope_[A-Za-z0-9_-]+$/.test(dmScopeId)) {
+              schemaErrors.push(`${cid}: non-canonical decision_metrics scope_id "${dmScopeId}".`);
+            }
             if (prim?.status && !ALLOWED_METRIC_STATUSES.has(String(prim.status))) {
               schemaErrors.push(`${cid}: invalid primary metric status "${prim.status}".`);
             }
@@ -612,14 +677,22 @@ export function runDeterministicOfficialCsvPipeline(params: {
     let allocatedMicro = 0n;
 
     if (persisted) {
-      officialRow = buildOfficialOutputRowFromDecision({ request: req, decision: persisted });
+      officialRow = buildOfficialOutputRowFromDecision({
+        request: req,
+        decision: persisted,
+        dataset: params.dataset,
+      });
       const parsedAllocs = JSON.parse(officialRow.allocations_json) as OfficialAllocationItem[];
       for (const a of parsedAllocs) allocatedMicro += toMicroUsd(a.allocation_usd);
       casesAuditedApproved++;
     } else if (params.dataset?.workedPlans.has(req.caseId)) {
       const worked = params.dataset.workedPlans.get(req.caseId)!;
       const wsLike = workedPlanToDecisionRecord(req, worked);
-      officialRow = buildOfficialOutputRowFromDecision({ request: req, decision: wsLike });
+      officialRow = buildOfficialOutputRowFromDecision({
+        request: req,
+        decision: wsLike,
+        dataset: params.dataset,
+      });
       for (const a of worked.allocations) allocatedMicro += toMicroUsd(a.allocationUsd);
       casesAuditedApproved++;
     } else {
@@ -638,7 +711,11 @@ export function runDeterministicOfficialCsvPipeline(params: {
       if (engineDecision.independentAudit?.auditVerdict === 'approved' || engineDecision.independentValidation.passed) {
         casesAuditedApproved++;
       }
-      officialRow = buildOfficialOutputRowFromDecision({ request: req, decision: engineDecision });
+      officialRow = buildOfficialOutputRowFromDecision({
+        request: req,
+        decision: engineDecision,
+        dataset: params.dataset,
+      });
       for (const a of engineDecision.allocations) allocatedMicro += toMicroUsd(a.allocatedUsd);
     }
 
@@ -686,6 +763,62 @@ export function runDeterministicOfficialCsvPipeline(params: {
   };
 }
 
+export function buildTraceRecordFromOutputRow(params: {
+  request: MarketingRequest;
+  row: OfficialOutputRow;
+  provider: string;
+  model: string;
+  usedGenAi: boolean;
+  usedMultimodalMedia: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  fallbackReason?: string | null;
+}): ScoredAgentTraceRecord {
+  const { request, row } = params;
+  const parseLen = (raw: string): Array<Record<string, unknown>> => {
+    try {
+      const v = JSON.parse(raw);
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  };
+  const allocs = parseLen(row.allocations_json);
+  const dms = parseLen(row.decision_metrics_json);
+  const crecs = parseLen(row.creative_recommendations_json);
+  const comps = parseLen(row.comparisons_json);
+  const refs = parseLen(row.evidence_refs_json);
+  const unallocUsd = Number(row.unallocated_budget_usd) || 0;
+  const allocUsd = Math.round((request.budgetUsd - unallocUsd) * 100) / 100;
+
+  return {
+    case_id: request.caseId,
+    campaign_id: request.campaignId,
+    client_id: request.clientId,
+    as_of: request.asOf,
+    provider: params.provider,
+    model: params.model,
+    used_gen_ai: params.usedGenAi,
+    used_multimodal_media: params.usedMultimodalMedia,
+    input_tokens: params.inputTokens,
+    output_tokens: params.outputTokens,
+    total_tokens: params.totalTokens,
+    estimated_cost_usd: params.estimatedCostUsd,
+    allocations_count: allocs.length,
+    allocated_budget_usd: Math.max(0, allocUsd),
+    unallocated_budget_usd: unallocUsd,
+    decision_metrics_count: dms.length,
+    analyzed_comparisons_count: comps.filter((c) => c.status === 'analyzed').length,
+    proposed_comparisons_count: comps.filter((c) => c.status === 'proposed').length,
+    evidence_refs_count: refs.length,
+    creative_recommendations_count: crecs.length,
+    fallback_reason: params.fallbackReason ?? null,
+    timestamp: new Date().toISOString(),
+  };
+}
+
 /**
  * Full hybrid batch execution pipeline with real @google/genai multimodal creative
  * inspection & narrative synthesis while preserving 100% deterministic allocations,
@@ -698,6 +831,7 @@ export async function runOfficialCsvPipelineWithGenAi(params: {
   dataset: MountedHackerrankDataset | null;
   persistedDecisionsMap?: Map<string, DecisionVersionRecord>;
   outputPath?: string;
+  traceOutPath?: string;
   useLlm?: boolean;
   concurrency?: number;
 }): Promise<OfficialBatchExecutionSummary> {
@@ -719,9 +853,10 @@ export async function runOfficialCsvPipelineWithGenAi(params: {
   });
   const validRequestsOnly = ingestion.validRequests.map((r) => r.request);
   const defaultCfg = loadDefaultConfig();
-  const concurrency = Math.max(1, Math.min(8, params.concurrency ?? 4));
+  const concurrency = Math.max(1, Math.min(8, params.concurrency ?? 6));
 
   const enrichedRows: OfficialOutputRow[] = new Array(validRequestsOnly.length);
+  const traceRecords: ScoredAgentTraceRecord[] = new Array(validRequestsOnly.length);
   let nextIdx = 0;
 
   async function worker(): Promise<void> {
@@ -732,13 +867,44 @@ export async function runOfficialCsvPipelineWithGenAi(params: {
       const persisted = params.persistedDecisionsMap?.get(req.caseId);
       const worked = !persisted ? params.dataset?.workedPlans.get(req.caseId) : undefined;
       if (persisted) {
-        enrichedRows[idx] = buildOfficialOutputRowFromDecision({ request: req, decision: persisted });
+        const row = buildOfficialOutputRowFromDecision({
+          request: req,
+          decision: persisted,
+          dataset: params.dataset,
+        });
+        enrichedRows[idx] = row;
+        traceRecords[idx] = buildTraceRecordFromOutputRow({
+          request: req,
+          row,
+          provider: 'local_persisted',
+          model: persisted.modelVersion,
+          usedGenAi: false,
+          usedMultimodalMedia: false,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          estimatedCostUsd: 0,
+        });
         continue;
       }
       if (worked) {
-        enrichedRows[idx] = buildOfficialOutputRowFromDecision({
+        const row = buildOfficialOutputRowFromDecision({
           request: req,
           decision: workedPlanToDecisionRecord(req, worked),
+          dataset: params.dataset,
+        });
+        enrichedRows[idx] = row;
+        traceRecords[idx] = buildTraceRecordFromOutputRow({
+          request: req,
+          row,
+          provider: 'local_worked_reference',
+          model: 'marketmind-v2.0',
+          usedGenAi: false,
+          usedMultimodalMedia: false,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          estimatedCostUsd: 0,
         });
         continue;
       }
@@ -753,11 +919,26 @@ export async function runOfficialCsvPipelineWithGenAi(params: {
         dataset: params.dataset,
         tracker: usageLedger,
       });
-      enrichedRows[idx] = buildOfficialOutputRowFromDecision({
+      const row = buildOfficialOutputRowFromDecision({
         request: req,
         decision: engineDecision,
+        dataset: params.dataset,
         rationaleOverride: synthesis.rationale,
         creativeRecommendationsOverride: synthesis.creativeRecommendations as unknown as Array<Record<string, unknown>> | null,
+      });
+      enrichedRows[idx] = row;
+      traceRecords[idx] = buildTraceRecordFromOutputRow({
+        request: req,
+        row,
+        provider: synthesis.usedGenAi ? usageLedger.provider : 'local_deterministic_fallback',
+        model: synthesis.modelUsed ?? usageLedger.modelName,
+        usedGenAi: synthesis.usedGenAi,
+        usedMultimodalMedia: synthesis.usedMultimodalMedia,
+        inputTokens: synthesis.inputTokens,
+        outputTokens: synthesis.outputTokens,
+        totalTokens: synthesis.totalTokens,
+        estimatedCostUsd: synthesis.estimatedCostUsd,
+        fallbackReason: synthesis.fallbackReason ?? null,
       });
     }
   }
@@ -767,6 +948,14 @@ export async function runOfficialCsvPipelineWithGenAi(params: {
   const csvContent = serializeOfficialOutputCsv(enrichedRows);
   if (params.outputPath) {
     fs.writeFileSync(params.outputPath, csvContent, 'utf-8');
+  }
+  if (params.traceOutPath) {
+    fs.mkdirSync(path.dirname(params.traceOutPath), { recursive: true });
+    fs.writeFileSync(
+      params.traceOutPath,
+      traceRecords.map((t) => JSON.stringify(t)).join('\n') + '\n',
+      'utf-8',
+    );
   }
   const outputValidation = params.outputPath
     ? validateOfficialOutputCsvFile(params.outputPath, {
@@ -786,6 +975,7 @@ export async function runOfficialCsvPipelineWithGenAi(params: {
     outputValidation,
     previewRows: enrichedRows.slice(0, 6),
     usageLedger,
+    traceCount: traceRecords.length,
     executedAt: new Date().toISOString(),
     elapsedMs: Date.now() - started,
   };

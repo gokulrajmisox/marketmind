@@ -104,6 +104,9 @@ async function main(): Promise<void> {
         datasetVersion: path.basename(path.dirname(inputPath)),
         dataset,
         outputPath,
+        traceOutPath: flags.traceOut
+          ? resolveSafeWorkspacePath(process.cwd(), flags.traceOut)
+          : undefined,
         useLlm,
       });
 
