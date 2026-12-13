@@ -1,15 +1,15 @@
 "use client";
 
-import React, { use, useEffect, useState } from "react";
+import React, { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowLeft, ArrowRight, CheckCircle2, Clock, XCircle } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Clock, RefreshCw, XCircle } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { CreativePreview } from "@/components/CreativePreview";
 import { TransitionLink } from "@/components/MotionSystem";
 import { SlidingTabs } from "@/components/motion/SlidingTabs";
 import { CategoryBadge, LifecycleBadge, StatusBadge } from "@/components/StatusBadge";
-import { getCampaignDetail } from "@/lib/api";
+import { getCampaignDetail, isAbortError } from "@/lib/api";
 import type { CampaignDetailResponse } from "@/lib/types";
 import {
   describeConstraint,
@@ -34,13 +34,52 @@ export default function CampaignDetailPage({
   const [tab, setTab] = useState<TabKey>("summary");
   const prefersReduced = useReducedMotion();
 
-  useEffect(() => {
+  const reqIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const loadCampaign = useCallback(() => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++reqIdRef.current;
+
     setLoading(true);
-    getCampaignDetail(id)
-      .then(setData)
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load campaign"))
-      .finally(() => setLoading(false));
+    setError(null);
+    getCampaignDetail(id, { signal: controller.signal })
+      .then((res) => {
+        if (reqId !== reqIdRef.current) return;
+        setData(res);
+        setError(null);
+      })
+      .catch((err) => {
+        if (reqId !== reqIdRef.current || isAbortError(err)) return;
+        setError(err instanceof Error ? err.message : "Failed to load campaign");
+      })
+      .finally(() => {
+        if (reqId !== reqIdRef.current) return;
+        setLoading(false);
+      });
   }, [id]);
+
+  useEffect(() => {
+    loadCampaign();
+    return () => abortRef.current?.abort();
+  }, [loadCampaign]);
+
+  const groupedAbTests = useMemo(() => {
+    if (!data?.abTests) return [];
+    const map = new Map<string, typeof data.abTests>();
+    for (const row of data.abTests) {
+      const list = map.get(row.comparisonId) ?? [];
+      list.push(row);
+      map.set(row.comparisonId, list);
+    }
+    return Array.from(map.entries()).map(([comparisonId, arms]) => ({
+      comparisonId,
+      reportedOn: arms[0]?.reportedOn ?? "",
+      arms,
+    }));
+  }, [data?.abTests]);
 
   const tabs: Array<{ key: TabKey; label: string }> = [
     { key: "summary", label: "Brief & Limits" },
@@ -84,7 +123,17 @@ export default function CampaignDetailPage({
       )}
 
       {!loading && error && (
-        <div role="alert" className="mm-surface rounded-lg p-6 text-sm text-[var(--danger)]">{error}</div>
+        <div role="alert" className="mm-surface rounded-lg p-6 border-[var(--danger)] space-y-3">
+          <p className="text-sm font-medium text-[var(--danger)]">{error}</p>
+          <button
+            type="button"
+            onClick={loadCampaign}
+            className="inline-flex items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-secondary)]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Retry
+          </button>
+        </div>
       )}
 
       {!loading && data && (
@@ -340,30 +389,54 @@ export default function CampaignDetailPage({
 
               {tab === "comparisons" && (
                 <div className="space-y-4">
-                  {data.abTests.length === 0 ? (
-                    <div className="mm-surface rounded-lg p-8 text-center text-sm text-[var(--text-muted)]">
+                  {groupedAbTests.length === 0 ? (
+                    <div className="mm-surface rounded-lg p-8 text-center text-sm text-[var(--text-secondary)]">
                       No controlled split tests have been recorded for this campaign yet.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {data.abTests.map((t) => (
-                        <div
-                          key={`${t.comparisonId}_${t.armId}_${t.deliveryId}`}
-                          className="mm-surface rounded-lg p-5 space-y-3"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold">
-                              Controlled Test · {humanizeToken(t.armId)}
-                            </span>
-                            <StatusBadge tone="neutral">Reported {t.reportedOn}</StatusBadge>
+                    <div className="space-y-4">
+                      {groupedAbTests.map((group) => (
+                        <div key={group.comparisonId} className="mm-surface rounded-lg p-5 space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                            <div>
+                              <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                                {group.comparisonId}
+                              </span>
+                              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                                Controlled Split Test ({group.arms.length} arm
+                                {group.arms.length === 1 ? "" : "s"})
+                              </h3>
+                            </div>
+                            <StatusBadge tone="neutral">Reported {group.reportedOn}</StatusBadge>
                           </div>
-                          <p className="text-xs text-[var(--text-secondary)]">
-                            <strong>What changed:</strong> {t.changedElement}
-                          </p>
-                          <p className="text-xs text-[var(--text-secondary)]">
-                            <strong>Kept identical:</strong> {t.heldFixed}
-                          </p>
-                          <p className="text-[11px] text-[var(--text-muted)]">{t.assignmentMethod}</p>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                            {group.arms.map((t) => (
+                              <div
+                                key={`${t.comparisonId}_${t.armId}_${t.deliveryId}`}
+                                className="rounded-md border bg-[var(--bg-secondary)]/35 p-4 space-y-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                                    {humanizeToken(t.armId)}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                    {t.deliveryId}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-[var(--text-secondary)]">
+                                  <strong className="text-[var(--text-primary)]">What changed:</strong>{" "}
+                                  {t.changedElement}
+                                </p>
+                                <p className="text-xs text-[var(--text-secondary)]">
+                                  <strong className="text-[var(--text-primary)]">Kept identical:</strong>{" "}
+                                  {t.heldFixed}
+                                </p>
+                                <p className="text-[11px] text-[var(--text-muted)]">
+                                  {t.assignmentMethod}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       ))}
                     </div>

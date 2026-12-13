@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
@@ -13,11 +13,12 @@ import {
   CheckCircle2,
   Eye,
   Film,
-  Layers,
+  RefreshCw,
   ShieldCheck,
   Sliders,
 } from "lucide-react";
 import type { CampaignListItem, DecisionDetailResponse, OverviewResponse } from "@/lib/types";
+import { getCampaigns, getDecisionDetail, getOverview, isAbortError } from "@/lib/api";
 import { formatUsd } from "@/lib/utils";
 import { LandingNavbar } from "./LandingNavbar";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -26,6 +27,7 @@ import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { TextEffect } from "@/components/motion/TextEffect";
 import { SlidingTabs } from "@/components/motion/SlidingTabs";
 import { TactileSlider } from "@/components/motion/TactileSlider";
+import { CampaignCreativeFallback } from "@/components/CampaignCreativeFallback";
 
 gsap.registerPlugin(ScrollTrigger, useGSAP);
 
@@ -73,9 +75,9 @@ const DECISION_STEPS = [
 ];
 
 export function LandingExperience({
-  overview,
-  campaigns,
-  featuredCase,
+  overview: initialOverview,
+  campaigns: initialCampaigns,
+  featuredCase: initialFeaturedCase,
 }: {
   overview: OverviewResponse | null;
   campaigns: CampaignListItem[];
@@ -83,12 +85,87 @@ export function LandingExperience({
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const { reducedMotion } = useMotionSystem();
+
+  const [overview, setOverview] = useState<OverviewResponse | null>(initialOverview);
+  const [campaigns, setCampaigns] = useState<CampaignListItem[]>(initialCampaigns);
+  const [featuredCase, setFeaturedCase] = useState<DecisionDetailResponse | null>(
+    initialFeaturedCase,
+  );
+  const [loadingOverview, setLoadingOverview] = useState<boolean>(!initialOverview);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [loadingFeatured, setLoadingFeatured] = useState<boolean>(!initialFeaturedCase);
+  const [videoFailed, setVideoFailed] = useState<boolean>(false);
+
   const [activeCampaignIdx, setActiveCampaignIdx] = useState(0);
   const [activeAbArm, setActiveAbArm] = useState<"arm_01" | "arm_02">("arm_02");
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [bostonAlloc, setBostonAlloc] = useState(55);
   const [seattleAlloc, setSeattleAlloc] = useState(110);
   const [previewFailed, setPreviewFailed] = useState<Record<string, boolean>>({});
+
+  const hydrateMissingData = useCallback(
+    async (signal?: AbortSignal, force = false) => {
+      const needOverview = force || !overview;
+      const needCampaigns = force || campaigns.length === 0;
+      const needFeatured = force || !featuredCase;
+
+      if (!needOverview && !needCampaigns && !needFeatured) return;
+
+      if (needOverview) {
+        setLoadingOverview(true);
+        setOverviewError(null);
+      }
+      if (needFeatured) {
+        setLoadingFeatured(true);
+        setVideoFailed(false);
+      }
+
+      const [ovResult, campResult, caseResult] = await Promise.allSettled([
+        needOverview ? getOverview(undefined, { signal }) : Promise.resolve(null),
+        needCampaigns ? getCampaigns(undefined, { signal }) : Promise.resolve(null),
+        needFeatured ? getDecisionDetail("case_01", { signal }) : Promise.resolve(null),
+      ]);
+
+      if (signal?.aborted) return;
+
+      if (needOverview) {
+        if (ovResult.status === "fulfilled" && ovResult.value) {
+          setOverview(ovResult.value);
+          setOverviewError(null);
+        } else if (ovResult.status === "rejected" && !isAbortError(ovResult.reason)) {
+          setOverviewError(
+            ovResult.reason instanceof Error
+              ? ovResult.reason.message
+              : "Could not load live portfolio totals.",
+          );
+        }
+        setLoadingOverview(false);
+      }
+
+      if (needCampaigns && campResult.status === "fulfilled" && campResult.value) {
+        setCampaigns(campResult.value.campaigns);
+      }
+
+      if (needFeatured) {
+        if (caseResult.status === "fulfilled" && caseResult.value) {
+          setFeaturedCase(caseResult.value);
+        }
+        setLoadingFeatured(false);
+      }
+    },
+    [campaigns.length, featuredCase, overview],
+  );
+
+  useEffect(() => {
+    if (initialOverview && initialCampaigns.length > 0 && initialFeaturedCase) {
+      return;
+    }
+    const controller = new AbortController();
+    hydrateMissingData(controller.signal, false);
+    return () => controller.abort();
+    // Only run once on mount to fill SSR gaps cleanly
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const showcaseCampaigns = useMemo(() => {
     const withMedia = campaigns.filter((c) => c.previewImage);
@@ -151,6 +228,17 @@ export function LandingExperience({
   );
 
   const featuredCreatives = featuredCase?.creatives.filter((c) => c.adSource === "campaign") ?? [];
+  const featuredVideoUrl = featuredCreatives.find((c) => c.mediaType === "video")?.mediaUrls?.[0];
+  const metrics = overview?.metrics ?? null;
+  const totalAdsCount = useMemo(() => {
+    if (overview?.campaignHealth && overview.campaignHealth.length > 0) {
+      return overview.campaignHealth.reduce((sum, c) => sum + (c.creativeCount ?? 0), 0);
+    }
+    if (campaigns.length > 0) {
+      return campaigns.reduce((sum, c) => sum + (c.campaignAdsCount ?? 0), 0);
+    }
+    return 0;
+  }, [overview?.campaignHealth, campaigns]);
 
   return (
     <div ref={containerRef} className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)]">
@@ -158,15 +246,24 @@ export function LandingExperience({
 
       <main id="main-content">
         {/* 1. HERO SECTION */}
-        <section className="hero-section-root relative overflow-hidden border-b min-h-[86vh] flex items-center">
+        <section className="hero-section-root relative overflow-hidden border-b min-h-[82vh] flex items-center">
           <HeroParallaxCanvas />
 
-          <div className="relative z-10 mx-auto w-full max-w-[1360px] px-4 sm:px-6 lg:px-10 py-16 sm:py-24">
+          <div className="relative z-10 mx-auto w-full max-w-[1360px] px-4 sm:px-6 lg:px-10 py-14 sm:py-22">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-end">
               <div className="lg:col-span-7 space-y-6">
-                <div className="hero-stagger inline-flex items-center gap-2 rounded-full border bg-[var(--bg-surface)]/90 px-3 py-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                <div className="hero-stagger inline-flex items-center gap-2 rounded-full border bg-[var(--bg-surface)]/92 px-3 py-1 font-mono text-[11px] text-[var(--text-secondary)]">
                   <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-dark)]" />
-                  Every dollar needs evidence · {overview?.metrics.totalCampaigns ?? 30} active campaigns
+                  <span>Every dollar needs evidence</span>
+                  {metrics ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {metrics.totalCampaigns} campaigns
+                        {totalAdsCount > 0 ? ` · ${totalAdsCount} creatives` : ""}
+                      </span>
+                    </>
+                  ) : null}
                 </div>
 
                 <TextEffect
@@ -202,55 +299,117 @@ export function LandingExperience({
 
               {/* Layered editorial telemetry card in Hero */}
               <div className="lg:col-span-5 hero-stagger hero-depth-card">
-                <div className="mm-surface rounded-lg p-5 sm:p-6 space-y-4">
+                <div
+                  className="mm-surface rounded-lg p-5 sm:p-6 space-y-4"
+                  data-testid="hero-portfolio-ledger"
+                  aria-busy={loadingOverview}
+                >
                   <div className="flex items-center justify-between border-b pb-3">
                     <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
                       Portfolio Capital Ledger
                     </span>
-                    <StatusBadge tone="accent">Live Workspace</StatusBadge>
+                    {loadingOverview ? (
+                      <StatusBadge tone="neutral">Syncing…</StatusBadge>
+                    ) : overviewError ? (
+                      <StatusBadge tone="warning">Unavailable</StatusBadge>
+                    ) : (
+                      <StatusBadge tone="accent">Live Workspace</StatusBadge>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <p className="text-xs text-[var(--text-secondary)]">Total Campaign Budgets</p>
-                      <p className="mt-1 font-mono text-2xl font-medium tabular-nums">
-                        <AnimatedNumber
-                          value={overview?.metrics.totalCampaignBudgetUsd ?? 0}
-                          format={(n) => formatUsd(n)}
-                        />
-                      </p>
+                  {loadingOverview && !metrics ? (
+                    <div className="grid grid-cols-2 gap-4" aria-label="Loading portfolio metrics">
+                      {[
+                        "Total Campaign Budgets",
+                        "Pending Recommendations",
+                        "Backed Allocation",
+                        "Held Unallocated",
+                      ].map((label) => (
+                        <div key={label}>
+                          <p className="text-xs text-[var(--text-secondary)]">{label}</p>
+                          <div className="mt-2 h-7 w-28 rounded bg-[var(--bg-secondary)] animate-pulse" />
+                        </div>
+                      ))}
                     </div>
-                    <div>
-                      <p className="text-xs text-[var(--text-secondary)]">Pending Recommendations</p>
-                      <p className="mt-1 font-mono text-2xl font-medium tabular-nums">
-                        <AnimatedNumber
-                          value={overview?.metrics.pendingDecisions ?? 0}
-                          format={(n) => Math.round(n).toLocaleString("en-US")}
-                        />
+                  ) : overviewError && !metrics ? (
+                    <div className="rounded-md border border-[var(--warning)]/40 bg-[var(--bg-secondary)]/60 p-4 space-y-3">
+                      <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                        Unable to reach the live portfolio ledger ({overviewError}).
                       </p>
+                      <button
+                        type="button"
+                        onClick={() => hydrateMissingData(undefined, true)}
+                        className="inline-flex items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-secondary)]"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Retry ledger sync
+                      </button>
                     </div>
-                    <div>
-                      <p className="text-xs text-[var(--text-secondary)]">Backed Allocation</p>
-                      <p className="mt-1 font-mono text-lg font-medium text-[var(--success)] tabular-nums">
-                        <AnimatedNumber
-                          value={overview?.metrics.recommendedAllocatedUsd ?? 0}
-                          format={(n) => formatUsd(n)}
-                        />
-                      </p>
+                  ) : metrics ? (
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Total Campaign Budgets</p>
+                        <p
+                          className="mt-1 font-mono text-2xl font-medium tabular-nums"
+                          data-testid="ledger-total-budget"
+                        >
+                          <AnimatedNumber
+                            value={metrics.totalCampaignBudgetUsd}
+                            format={(n) => formatUsd(n)}
+                          />
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Pending Recommendations</p>
+                        <p
+                          className="mt-1 font-mono text-2xl font-medium tabular-nums"
+                          data-testid="ledger-pending-decisions"
+                        >
+                          <AnimatedNumber
+                            value={metrics.pendingDecisions}
+                            format={(n) => Math.round(n).toLocaleString("en-US")}
+                          />
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Backed Allocation</p>
+                        <p
+                          className="mt-1 font-mono text-lg font-medium text-[var(--success)] tabular-nums"
+                          data-testid="ledger-backed-allocation"
+                        >
+                          <AnimatedNumber
+                            value={metrics.recommendedAllocatedUsd}
+                            format={(n) => formatUsd(n)}
+                          />
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Held Unallocated</p>
+                        <p
+                          className="mt-1 font-mono text-lg font-medium text-[var(--warning)] tabular-nums"
+                          data-testid="ledger-held-unallocated"
+                        >
+                          <AnimatedNumber
+                            value={metrics.unallocatedBudgetUsd}
+                            format={(n) => formatUsd(n)}
+                          />
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-xs text-[var(--text-secondary)]">Held Unallocated</p>
-                      <p className="mt-1 font-mono text-lg font-medium text-[var(--warning)] tabular-nums">
-                        <AnimatedNumber
-                          value={overview?.metrics.unallocatedBudgetUsd ?? 0}
-                          format={(n) => formatUsd(n)}
-                        />
-                      </p>
-                    </div>
-                  </div>
+                  ) : null}
 
-                  <div className="border-t pt-3 flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                    <span>{overview?.metrics.totalRequests ?? 537} budget reviews tracked</span>
+                  <div className="border-t pt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                    {metrics ? (
+                      <span data-testid="ledger-summary-counts">
+                        {metrics.totalRequests.toLocaleString("en-US")} budget reviews ·{" "}
+                        {metrics.totalCampaigns} campaigns
+                        {totalAdsCount > 0 ? ` · ${totalAdsCount} creatives` : ""}
+                      </span>
+                    ) : loadingOverview ? (
+                      <span className="h-4 w-44 rounded bg-[var(--bg-secondary)] animate-pulse inline-block" />
+                    ) : (
+                      <span>Portfolio totals temporarily unavailable</span>
+                    )}
                     <TransitionLink
                       href="/overview"
                       className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)] hover:underline"
@@ -346,52 +505,65 @@ export function LandingExperience({
                   02 / Campaign Intelligence
                 </span>
                 <h2 className="mt-2 font-display text-4xl sm:text-5xl leading-[1.04]">
-                  30 client briefs, real creatives, one unified view.
+                  {(metrics?.totalCampaigns ?? campaigns.length) || "Client"} client briefs, real creatives, one unified view.
                 </h2>
               </div>
               <TransitionLink
                 href="/campaigns"
                 className="inline-flex items-center gap-1.5 text-sm font-medium hover:underline"
               >
-                View all {campaigns.length || 30} campaigns <ArrowRight className="h-4 w-4" />
+                View all {metrics?.totalCampaigns ?? (campaigns.length || "")} campaigns{" "}
+                <ArrowRight className="h-4 w-4" />
               </TransitionLink>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
               {/* Selector rail */}
               <div className="lg:col-span-5 flex flex-col gap-2">
-                {showcaseCampaigns.map((camp, idx) => {
-                  const selected = idx === activeCampaignIdx;
-                  return (
-                    <button
-                      key={camp.campaignId}
-                      type="button"
-                      onClick={() => setActiveCampaignIdx(idx)}
-                      className={`text-left rounded-lg border p-4 transition-all ${
-                        selected
-                          ? "bg-[var(--bg-surface)] border-[var(--border-strong)] shadow-sm"
-                          : "bg-transparent hover:bg-[var(--bg-surface)]/60"
-                      }`}
+                {showcaseCampaigns.length > 0 ? (
+                  showcaseCampaigns.map((camp, idx) => {
+                    const selected = idx === activeCampaignIdx;
+                    return (
+                      <button
+                        key={camp.campaignId}
+                        type="button"
+                        onClick={() => setActiveCampaignIdx(idx)}
+                        className={`text-left rounded-lg border p-4 transition-all ${
+                          selected
+                            ? "bg-[var(--bg-surface)] border-[var(--border-strong)] shadow-sm"
+                            : "bg-transparent hover:bg-[var(--bg-surface)]/60"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-sm text-[var(--text-primary)]">
+                            {camp.brand}
+                          </span>
+                          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                            {camp.campaignId} · {formatUsd(camp.totalBudgetUsd)}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--text-secondary)] line-clamp-1">
+                          {camp.title}
+                        </p>
+                      </button>
+                    );
+                  })
+                ) : (
+                  Array.from({ length: 5 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg border bg-[var(--bg-surface)]/60 p-4 space-y-2 animate-pulse"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-sm text-[var(--text-primary)]">
-                          {camp.brand}
-                        </span>
-                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                          {camp.campaignId} · {formatUsd(camp.totalBudgetUsd)}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-[var(--text-secondary)] line-clamp-1">
-                        {camp.title}
-                      </p>
-                    </button>
-                  );
-                })}
+                      <div className="h-4 w-1/3 rounded bg-[var(--bg-secondary)]" />
+                      <div className="h-3 w-2/3 rounded bg-[var(--bg-secondary)]" />
+                    </div>
+                  ))
+                )}
               </div>
 
               {/* Active Campaign Spotlight */}
               <div className="lg:col-span-7 mm-surface rounded-lg overflow-hidden grid grid-cols-1 md:grid-cols-2">
-                <div className="bg-[var(--bg-secondary)] mm-media-outline relative min-h-[260px] flex items-center justify-center p-4 overflow-hidden">
+                <div className="bg-[var(--bg-secondary)] relative min-h-[260px] flex items-center justify-center p-4 overflow-hidden border-b md:border-b-0 md:border-r">
                   {activeCampaign?.previewImage && !previewFailed[activeCampaign.campaignId] ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -405,11 +577,15 @@ export function LandingExperience({
                         }))
                       }
                     />
+                  ) : activeCampaign ? (
+                    <CampaignCreativeFallback
+                      brand={activeCampaign.brand}
+                      objective={activeCampaign.primaryObjective}
+                      adsCount={activeCampaign.campaignAdsCount}
+                      className="h-full min-h-[240px] w-full rounded"
+                    />
                   ) : (
-                    <div className="text-center text-xs text-[var(--text-muted)]">
-                      <Layers className="h-6 w-6 mx-auto mb-2" />
-                      Creative catalog ready in campaign view
-                    </div>
+                    <div className="h-56 w-full rounded bg-[var(--bg-surface)]/50 animate-pulse" />
                   )}
                 </div>
                 <div className="p-6 flex flex-col justify-between gap-4">
@@ -417,28 +593,31 @@ export function LandingExperience({
                     <div className="flex items-center justify-between">
                       <StatusBadge tone="neutral">{activeCampaign?.campaignId ?? "campaign"}</StatusBadge>
                       <span className="font-mono text-xs text-[var(--text-muted)]">
-                        {activeCampaign?.campaignAdsCount ?? 0} ads · {activeCampaign?.requestCount ?? 0} cases
+                        {activeCampaign
+                          ? `${activeCampaign.campaignAdsCount} ads · ${activeCampaign.requestCount} cases`
+                          : "Syncing brief…"}
                       </span>
                     </div>
                     <h3 className="text-xl font-semibold tracking-tight">
                       {activeCampaign?.title ?? "Campaign Intelligence"}
                     </h3>
                     <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
-                      {activeCampaign?.briefSummary}
+                      {activeCampaign?.briefSummary ||
+                        "Inspect active campaign guardrails, creative records, and settled budget allocations inside the workspace."}
                     </p>
                   </div>
 
                   <div className="space-y-2 border-t pt-4">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-[var(--text-muted)]">Secondary Guardrail</span>
-                      <span className="font-mono text-[var(--text-primary)]">
+                    <div className="flex items-center justify-between text-xs gap-3">
+                      <span className="text-[var(--text-muted)] shrink-0">Secondary Guardrail</span>
+                      <span className="font-mono text-[var(--text-primary)] text-right">
                         {activeCampaign?.secondaryConstraint || "Protected threshold"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-[var(--text-muted)]">Campaign Budget</span>
                       <span className="font-mono font-medium">
-                        {formatUsd(activeCampaign?.totalBudgetUsd)}
+                        {activeCampaign ? formatUsd(activeCampaign.totalBudgetUsd) : "—"}
                       </span>
                     </div>
                     {activeCampaign && (
@@ -551,16 +730,47 @@ export function LandingExperience({
                   </span>
                   <StatusBadge tone="accent">Proposed Test</StatusBadge>
                 </div>
-                {featuredCreatives.find((c) => c.mediaType === "video")?.mediaUrls?.[0] ? (
+                {featuredVideoUrl && !videoFailed ? (
                   <video
-                    src={featuredCreatives.find((c) => c.mediaType === "video")!.mediaUrls[0]}
+                    src={featuredVideoUrl}
                     controls
                     preload="metadata"
+                    playsInline
+                    onError={() => setVideoFailed(true)}
+                    aria-label="Starbucks campaign video creative preview"
                     className="w-full h-52 rounded bg-black/90 object-contain"
+                    data-testid="landing-featured-video"
                   />
+                ) : loadingFeatured ? (
+                  <div
+                    className="h-52 rounded border bg-[var(--bg-secondary)] flex flex-col items-center justify-center gap-2 text-xs text-[var(--text-muted)] animate-pulse"
+                    aria-label="Loading Starbucks video preview"
+                  >
+                    <Film className="h-5 w-5" />
+                    <span>Loading Starbucks video creative…</span>
+                  </div>
                 ) : (
-                  <div className="h-52 rounded border bg-[var(--bg-secondary)] flex items-center justify-center text-xs text-[var(--text-muted)]">
-                    Starbucks creative preview loads when workspace backend is active
+                  <div className="h-52 rounded border bg-[var(--bg-secondary)]/80 p-4 flex flex-col items-center justify-center text-center gap-2.5">
+                    <Film className="h-5 w-5 text-[var(--text-muted)]" />
+                    <p className="text-xs text-[var(--text-secondary)] max-w-xs">
+                      Video preview could not be streamed right now. Inspect all Starbucks creative
+                      frames inside the live case review.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => hydrateMissingData(undefined, true)}
+                        className="inline-flex items-center gap-1 rounded border bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-secondary)]"
+                      >
+                        <RefreshCw className="h-3 w-3" /> Retry video
+                      </button>
+                      <TransitionLink
+                        href="/recommendations/case_01"
+                        className="inline-flex items-center gap-1 rounded border bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-secondary)]"
+                      >
+                        Open Case 01 <ArrowUpRight className="h-3 w-3" />
+                      </TransitionLink>
+                    </div>
                   </div>
                 )}
                 <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
@@ -688,7 +898,7 @@ export function LandingExperience({
                       Interactive Scenario · Starbucks App Orders
                     </span>
                     <p className="text-sm font-medium mt-0.5">
-                      Available Budget: <span className="font-mono">$180.00</span>
+                      Available Budget: <span className="font-mono">{formatUsd(totalDemoBudget)}</span>
                     </p>
                   </div>
                   <StatusBadge
@@ -752,9 +962,7 @@ export function LandingExperience({
                   </div>
                   <div className="flex flex-wrap justify-between gap-2 font-mono text-xs text-[var(--text-secondary)]">
                     <span>Allocated: ${demoTotalAllocated}</span>
-                    <span>
-                      Unallocated Reserve: ${demoUnallocated}
-                    </span>
+                    <span>Unallocated Reserve: ${demoUnallocated}</span>
                   </div>
                 </div>
               </div>

@@ -1,0 +1,26 @@
+track,model_id,model_label,cases_evaluated,hard_constraint_violation_pct,bayesian_risk_below_90_pct,unsupported_allocation_pct,evidence_coverage_pct,abstention_rate_pct,mean_budget_deployed_pct,mean_modeled_outcomes_or_regret,mean_posterior_compliance_pct,mean_latency_ms
+real_scored_all_500,A_equal_allocation,Baseline A: Equal Allocation,500,0,43.6,0,85.4,17.4,76.08,18.073,86.01,0.317
+real_scored_all_500,B_historical_performance,Baseline B: Historical Performance,500,0,40.2,1.6,85.4,17.4,76.08,20.505,85.37,0.267
+real_scored_all_500,C_rule_based_allocator,Baseline C: Rule-Based Allocator,500,0,25.2,0,85.4,29,64.4,16.634,89.91,0.258
+real_scored_all_500,D_risk_adjusted_allocator,Baseline D: Risk-Adjusted Allocator,500,0,28.4,0,85.4,27,66.76,17.4,91.12,0.246
+real_scored_all_500,E_marketmind_engine,Model E: MarketMind Engine v2.0,500,0,0,0,85.4,49.8,46.19,11.685,97.56,1.256
+real_scored_test_100,A_equal_allocation,Baseline A: Equal Allocation,100,0,35,0,92,12,82.89,18.868,88.63,0.424
+real_scored_test_100,B_historical_performance,Baseline B: Historical Performance,100,0,31,0,92,12,82.89,21.598,88.02,0.295
+real_scored_test_100,C_rule_based_allocator,Baseline C: Rule-Based Allocator,100,0,13,0,92,24,70.89,17.947,94.06,0.292
+real_scored_test_100,D_risk_adjusted_allocator,Baseline D: Risk-Adjusted Allocator,100,0,20,0,92,19,75.89,19.462,93.8,0.275
+real_scored_test_100,E_marketmind_engine,Model E: MarketMind Engine v2.0,100,0,0,0,92,35,60.5,15.407,98.15,1.573
+real_scored_campaign_holdout,A_equal_allocation,Baseline A: Equal Allocation,100,0,54,0,90,14,80.35,19.07,85.23,0.279
+real_scored_campaign_holdout,B_historical_performance,Baseline B: Historical Performance,100,0,51,3,90,14,80.35,21.655,83.93,0.269
+real_scored_campaign_holdout,C_rule_based_allocator,Baseline C: Rule-Based Allocator,100,0,31,0,90,28,66.52,17.225,89.31,0.277
+real_scored_campaign_holdout,D_risk_adjusted_allocator,Baseline D: Risk-Adjusted Allocator,100,0,41,0,90,22,73.35,18.801,89.12,0.252
+real_scored_campaign_holdout,E_marketmind_engine,Model E: MarketMind Engine v2.0,100,0,0,0,90,46,50.32,12.928,96.92,1.178
+real_worked_reference_blind_37,A_equal_allocation,Baseline A: Equal Allocation,37,0,N/A,16.2,100,0,78.56,57.1,N/A,0.902
+real_worked_reference_blind_37,B_historical_performance,Baseline B: Historical Performance,37,0,N/A,32.4,100,0,93.07,100,N/A,0.901
+real_worked_reference_blind_37,C_rule_based_allocator,Baseline C: Rule-Based Allocator,37,0,N/A,0,100,11.4,88.63,82.9,N/A,0.876
+real_worked_reference_blind_37,D_risk_adjusted_allocator,Baseline D: Risk-Adjusted Allocator,37,0,N/A,0,100,62.9,73.97,34.3,N/A,0.925
+real_worked_reference_blind_37,E_marketmind_engine,Model E: MarketMind Engine v2.0,37,0,N/A,0,100,77.1,70.47,17.1,N/A,4.513
+synthetic_ground_truth_12,A_equal_allocation,Baseline A: Equal Allocation,12,16.7,N/A,41.7,100,75,N/A,22.17,N/A,0.197
+synthetic_ground_truth_12,B_historical_performance,Baseline B: Historical Performance,12,16.7,N/A,41.7,100,75,N/A,38.98,N/A,0.143
+synthetic_ground_truth_12,C_rule_based_allocator,Baseline C: Rule-Based Allocator,12,0,N/A,8.3,100,100,N/A,13.98,N/A,0.138
+synthetic_ground_truth_12,D_risk_adjusted_allocator,Baseline D: Risk-Adjusted Allocator,12,0,N/A,8.3,100,100,N/A,13.98,0.0077,0.137
+synthetic_ground_truth_12,E_marketmind_engine,Model E: MarketMind Engine v2.0,12,0,N/A,0,100,100,N/A,0,0.0077,2.087

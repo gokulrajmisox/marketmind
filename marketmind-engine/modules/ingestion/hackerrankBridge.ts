@@ -10,7 +10,8 @@ import {
   PrimaryObjective,
 } from '../domain/types';
 import { parseCsv } from './csvParser';
-import { inferClientId, validateAndParseRequest } from './requestParser';
+import { CsvIngestionReport, ingestMarketingRequestsCsv } from './csvIngestion';
+import { inferClientId } from './requestParser';
 
 export interface CampaignCatalogItem {
   campaignId: string;
@@ -144,6 +145,8 @@ export interface MountedHackerrankDataset {
   videoSegments: VideoSegmentCatalogItem[];
   sampleRequests: MarketingRequest[];
   scoredRequests: MarketingRequest[];
+  sampleIngestionReport: Omit<CsvIngestionReport, 'validRequests'> | null;
+  scoredIngestionReport: Omit<CsvIngestionReport, 'validRequests'> | null;
   workedPlans: Map<string, WorkedSamplePlan>;
   evidenceStore: EvidenceStore;
 }
@@ -151,9 +154,8 @@ export interface MountedHackerrankDataset {
 export function resolveHackerrankDatasetDir(workspaceRoot: string): string | null {
   const candidates = [
     process.env.MARKETMIND_DATASET_DIR,
-    path.resolve(workspaceRoot, '../hackerrank-orchestrate-december26/dataset'),
     path.resolve(workspaceRoot, 'dataset'),
-    path.resolve('C:/Users/gokul/.gemini/antigravity/scratch/hackerrank-orchestrate-december26/dataset'),
+    path.resolve(workspaceRoot, '../hackerrank-orchestrate-december26/dataset'),
   ].filter((c): c is string => Boolean(c && c.trim()));
 
   for (const cand of candidates) {
@@ -221,34 +223,21 @@ function parseBriefFile(filePath: string): CampaignCatalogItem | null {
   };
 }
 
-function loadRequestsCsv(csvPath: string): MarketingRequest[] {
-  if (!fs.existsSync(csvPath)) return [];
-  const { rows } = parseCsv(fs.readFileSync(csvPath, 'utf-8'));
-  const parsed: MarketingRequest[] = [];
-  for (const row of rows) {
-    try {
-      parsed.push(
-        validateAndParseRequest({
-          case_id: row.case_id ?? '',
-          campaign_id: row.campaign_id ?? '',
-          question: row.question ?? '',
-          as_of: row.as_of ?? '',
-          decision_deadline: row.decision_deadline ?? '',
-          budget_usd: row.budget_usd ?? '',
-          objective: row.objective ?? '',
-          success_event: row.success_event ?? '',
-          outcome_value_usd: row.outcome_value_usd ?? '',
-          incentive_cost_usd: row.incentive_cost_usd ?? '',
-          secondary_metric: row.secondary_metric ?? '',
-          secondary_operator: row.secondary_operator ?? '',
-          secondary_limit_pct: row.secondary_limit_pct ?? '',
-        }),
-      );
-    } catch {
-      // Malformed rows never silently fabricate data; skip invalid row from catalog
-    }
-  }
-  return parsed;
+function loadRequestsCsvWithReport(
+  csvPath: string,
+  datasetVersion: string,
+): { requests: MarketingRequest[]; report: Omit<CsvIngestionReport, 'validRequests'> | null } {
+  if (!fs.existsSync(csvPath)) return { requests: [], report: null };
+  const rawContent = fs.readFileSync(csvPath, 'utf-8');
+  const fullReport = ingestMarketingRequestsCsv(rawContent, {
+    sourceName: path.basename(csvPath),
+    datasetVersion,
+  });
+  const { validRequests, ...summary } = fullReport;
+  return {
+    requests: validRequests.map((r) => r.request),
+    report: summary,
+  };
 }
 
 export async function loadMountedHackerrankDataset(workspaceRoot: string): Promise<MountedHackerrankDataset | null> {
@@ -453,9 +442,17 @@ export async function loadMountedHackerrankDataset(workspaceRoot: string): Promi
     reportedOn: String(v.reported_on),
   }));
 
-  // 10. Requests + Worked Plans
-  const sampleRequests = loadRequestsCsv(path.join(datasetDir, 'sample_marketing_requests.csv'));
-  const scoredRequests = loadRequestsCsv(path.join(datasetDir, 'marketing_requests.csv'));
+  // 10. Requests + Worked Plans (strict ingestion with explicit error accounting)
+  const sampleLoaded = loadRequestsCsvWithReport(
+    path.join(datasetDir, 'sample_marketing_requests.csv'),
+    'sample',
+  );
+  const scoredLoaded = loadRequestsCsvWithReport(
+    path.join(datasetDir, 'marketing_requests.csv'),
+    'scored',
+  );
+  const sampleRequests = sampleLoaded.requests;
+  const scoredRequests = scoredLoaded.requests;
 
   const workedPlans = new Map<string, WorkedSamplePlan>();
   for (const outPath of [
@@ -641,6 +638,8 @@ export async function loadMountedHackerrankDataset(workspaceRoot: string): Promi
     videoSegments,
     sampleRequests,
     scoredRequests,
+    sampleIngestionReport: sampleLoaded.report,
+    scoredIngestionReport: scoredLoaded.report,
     workedPlans,
     evidenceStore: {
       sourceName: 'hackerrank_orchestrate_dec26',
@@ -654,3 +653,202 @@ export async function loadMountedHackerrankDataset(workspaceRoot: string): Promi
 export function hashEvidencePayload(payload: unknown): string {
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
 }
+
+/**
+ * Builds a strictly case-scoped, cutoff-filtered (`<= request.asOf`) EvidenceStore
+ * for an individual MarketingRequest from the mounted HackerRank Orchestrate dataset.
+ *
+ * Key integrity guarantees:
+ * - Restricts candidate scopes strictly to `scope.caseId === request.caseId` (with `eligible === true`
+ *   and `maxSpendUsd !== 0` enforced).
+ * - Resolves the latest settled outcome and secondary reports with `reportedOn <= request.asOf`
+ *   instead of naively taking row [0] (which can be an earlier pending snapshot).
+ * - Resolves the latest effective `ad_limits` row with `effectiveOn <= request.asOf && reportedOn <= request.asOf`.
+ * - Aligns `brief.approvedMarkets` exactly with scope-tagged market labels (`Region (scope_id)`).
+ */
+export function buildCaseEvidenceStore(
+  dataset: MountedHackerrankDataset,
+  request: MarketingRequest,
+): EvidenceStore {
+  const campaign = dataset.campaigns.find((c) => c.campaignId === request.campaignId);
+  const caseScopes = dataset.scopes.filter((s) => s.caseId === request.caseId);
+  const eligibleScopes = caseScopes.filter((s) => s.eligible !== false && (s.maxSpendUsd === null || s.maxSpendUsd > 0));
+  const scopeById = new Map(caseScopes.map((s) => [s.scopeId, s]));
+  const adById = new Map(dataset.creatives.map((c) => [c.adId, c]));
+
+  const formatMarketLabel = (s: ScopeCatalogItem): string =>
+    s.region ? `${s.region} (${s.scopeId})` : `${s.country} (${s.scopeId})`;
+
+  const approvedMarkets = eligibleScopes.map(formatMarketLabel);
+
+  const briefRecords: ClientBriefRecord[] = campaign
+    ? [
+        {
+          recordId: `brief_${campaign.campaignId}_${request.caseId}`,
+          clientId: request.clientId,
+          campaignId: request.campaignId,
+          objective: request.objective,
+          successEvent: request.successEvent,
+          approvedMarkets: approvedMarkets.length > 0 ? approvedMarkets : ['__NONE_ELIGIBLE__'],
+          publishedAt: '2026-01-01',
+          effectiveDate: '2026-01-01',
+          notes: campaign.briefSummary,
+        },
+      ]
+    : [];
+
+  const creativeRecords: CreativeRecord[] = dataset.creatives
+    .filter((c) => c.campaignId === request.campaignId)
+    .map((c) => ({
+      recordId: `cr_${c.adId}`,
+      creativeId: c.adId,
+      campaignId: c.campaignId,
+      clientId: request.clientId,
+      version: 'v1',
+      format: c.mediaType === 'text_only' ? 'text' : c.mediaType,
+      cueTags: c.cta ? [c.cta] : [],
+      placementApproved: c.adSource === 'campaign',
+      effectiveDate: '2026-01-01',
+    }));
+
+  const caseScopeIds = new Set(caseScopes.map((s) => s.scopeId));
+  const caseDeliveries = dataset.deliveries.filter(
+    (d) => caseScopeIds.has(d.scopeId) && d.deliveryDate <= request.asOf,
+  );
+
+  // Resolve latest effective ad_limit <= request.asOf per (scopeId, adId)
+  const activeLimitByKey = new Map<string, AdLimitCatalogItem>();
+  for (const lim of dataset.adLimits) {
+    if (!caseScopeIds.has(lim.scopeId)) continue;
+    if (lim.effectiveOn > request.asOf || lim.reportedOn > request.asOf) continue;
+    const key = `${lim.scopeId}__${lim.adId}`;
+    const existing = activeLimitByKey.get(key);
+    if (!existing || lim.effectiveOn > existing.effectiveOn || (lim.effectiveOn === existing.effectiveOn && lim.reportedOn > existing.reportedOn)) {
+      activeLimitByKey.set(key, lim);
+    }
+  }
+
+  const abByDelivery = new Map<string, AbTestCatalogItem>();
+  for (const t of dataset.abTests) {
+    if (t.reportedOn <= request.asOf) {
+      abByDelivery.set(t.deliveryId, t);
+    }
+  }
+
+  const performanceRecords: PerformanceRecord[] = [];
+  for (const d of caseDeliveries) {
+    const scope = scopeById.get(d.scopeId);
+    const ad = adById.get(d.adId);
+    if (!scope || !ad) continue;
+    if (ad.campaignId !== request.campaignId) continue;
+
+    // Resolve latest outcome report <= asOf matching successEvent (preferring settled over pending)
+    const matchingOutcomes = dataset.outcomes
+      .filter(
+        (o) =>
+          o.deliveryId === d.deliveryId &&
+          o.stage === 'outcome' &&
+          o.reportedOn <= request.asOf &&
+          o.event === request.successEvent,
+      )
+      .sort((a, b) => {
+        const aSettled = a.count !== null && (a.settlesOn === null || a.settlesOn <= request.asOf) ? 1 : 0;
+        const bSettled = b.count !== null && (b.settlesOn === null || b.settlesOn <= request.asOf) ? 1 : 0;
+        if (bSettled !== aSettled) return bSettled - aSettled;
+        return b.reportedOn.localeCompare(a.reportedOn);
+      });
+    const primaryOutcome = matchingOutcomes[0] ?? null;
+
+    // Resolve latest secondary report <= asOf matching secondaryMetric (preferring settled over pending)
+    const matchingSecondaries = dataset.secondaries
+      .filter(
+        (s) =>
+          s.deliveryId === d.deliveryId &&
+          s.reportedOn <= request.asOf &&
+          s.metric === request.secondaryMetric,
+      )
+      .sort((a, b) => {
+        const aSettled =
+          a.numerator !== null &&
+          a.denominator !== null &&
+          (a.settlesOn === null || a.settlesOn <= request.asOf)
+            ? 1
+            : 0;
+        const bSettled =
+          b.numerator !== null &&
+          b.denominator !== null &&
+          (b.settlesOn === null || b.settlesOn <= request.asOf)
+            ? 1
+            : 0;
+        if (bSettled !== aSettled) return bSettled - aSettled;
+        return b.reportedOn.localeCompare(a.reportedOn);
+      });
+    const delSec = matchingSecondaries[0] ?? null;
+
+    const outcomeSettled =
+      primaryOutcome !== null &&
+      primaryOutcome.count !== null &&
+      (primaryOutcome.settlesOn === null || primaryOutcome.settlesOn <= request.asOf);
+    const secSettled =
+      delSec !== null &&
+      delSec.numerator !== null &&
+      delSec.denominator !== null &&
+      (delSec.settlesOn === null || delSec.settlesOn <= request.asOf);
+
+    const isPending = !outcomeSettled || (delSec !== null && !secSettled);
+    const settledAt =
+      [primaryOutcome?.reportedOn, delSec?.reportedOn, d.deliveryDate]
+        .filter((x): x is string => Boolean(x && x <= request.asOf))
+        .sort()
+        .pop() ?? d.deliveryDate;
+
+    const ab = abByDelivery.get(d.deliveryId);
+    const lim = activeLimitByKey.get(`${d.scopeId}__${d.adId}`);
+    const adCap = lim?.maxSpendUsd !== null && lim?.maxSpendUsd !== undefined ? lim.maxSpendUsd : undefined;
+    const marketCap = scope.maxSpendUsd !== null && scope.maxSpendUsd !== undefined ? scope.maxSpendUsd : undefined;
+
+    performanceRecords.push({
+      recordId: d.deliveryId,
+      sourceDataset: 'hackerrank_orchestrate_dec26',
+      clientId: request.clientId,
+      campaignId: request.campaignId,
+      adId: d.adId,
+      creativeId: d.adId,
+      creativeVersion: 'v1',
+      market: formatMarketLabel(scope),
+      audience: scope.audience,
+      objective: request.objective,
+      successEvent: primaryOutcome?.event ?? request.successEvent,
+      attributionMethod: 'dataset_cohort',
+      attributionWindowDays: delSec?.windowDays ?? 7,
+      reportingStart: d.deliveryDate,
+      reportingEnd: settledAt,
+      settledAt,
+      status: isPending ? 'pending' : 'settled',
+      currency: 'USD',
+      spendOriginal: d.spendUsd,
+      impressions: d.impressions,
+      clicks: d.clicks,
+      confirmedOutcomes: primaryOutcome?.count ?? 0,
+      secondaryMetricName: delSec?.metric ?? request.secondaryMetric,
+      secondaryNumerator: delSec?.numerator ?? null,
+      secondaryDenominator: delSec?.denominator ?? null,
+      outcomeValueUsd: request.outcomeValueUsd ?? undefined,
+      incentiveCostUsd: request.incentiveCostUsd ?? undefined,
+      adBudgetCapUsd: adCap,
+      marketBudgetCapUsd: marketCap,
+      experimentId: ab?.comparisonId,
+      experimentArm: ab ? (ab.armId.endsWith('01') ? 'control' : 'treatment') : undefined,
+      randomized: Boolean(ab),
+      assignmentAuditClean: Boolean(ab),
+    });
+  }
+
+  return {
+    sourceName: `hackerrank_orchestrate_dec26:${request.caseId}`,
+    briefs: briefRecords,
+    creatives: creativeRecords,
+    performance: performanceRecords,
+  };
+}
+

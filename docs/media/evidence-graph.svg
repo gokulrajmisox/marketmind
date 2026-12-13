@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 350" width="1120" height="350" role="img" aria-label="MarketMind Evidence Lineage and Provenance Graph">
+  <rect width="1120" height="350" rx="16" fill="#F5F4F0" stroke="#DCDAD2" stroke-width="1.2" />
+  <text x="32" y="38" font-family="Inter, -apple-system, sans-serif" font-size="19" font-weight="700" fill="#20231F">Evidence Provenance &amp; Relational Lineage Graph</text>
+  <text x="32" y="58" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="#777A72">Every allocated dollar and abstention decision traces directly to immutable dataset records via source_id citations</text>
+
+  <!-- Left Sources Column -->
+  <g transform="translate(32, 84)">
+    <rect width="248" height="40" rx="8" fill="#FFFFFF" stroke="#DCDAD2" />
+    <text x="14" y="18" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#20231F">marketing_requests.csv</text>
+    <text x="14" y="33" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#777A72">500 scored + 37 sample requests</text>
+
+    <rect y="50" width="248" height="40" rx="8" fill="#FFFFFF" stroke="#DCDAD2" />
+    <text x="14" y="68" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#20231F">case_scopes.sqlite</text>
+    <text x="14" y="83" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#777A72">1,239 market &amp; placement scopes</text>
+
+    <rect y="100" width="248" height="40" rx="8" fill="#FFFFFF" stroke="#DCDAD2" />
+    <text x="14" y="118" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#20231F">delivery_report.sqlite</text>
+    <text x="14" y="133" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#777A72">2,155 deliveries · 4,571 outcomes</text>
+
+    <rect y="150" width="248" height="40" rx="8" fill="#FFFFFF" stroke="#DCDAD2" />
+    <text x="14" y="168" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#20231F">ads.sqlite &amp; ad_limits.sqlite</text>
+    <text x="14" y="183" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#777A72">221 creatives · 792 dated caps</text>
+
+    <rect y="200" width="248" height="40" rx="8" fill="#FFFFFF" stroke="#DCDAD2" />
+    <text x="14" y="218" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#20231F">ab_tests &amp; video_segments</text>
+    <text x="14" y="233" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#777A72">210 test arms · 594 video segments</text>
+  </g>
+
+  <!-- Converging edges -->
+  <g stroke="#B8B6AE" stroke-width="1.6" fill="none">
+    <path d="M280 104 C330 104, 330 200, 380 200" />
+    <path d="M280 154 C330 154, 330 200, 380 200" />
+    <path d="M280 204 L380 204" stroke="#668B4D" stroke-width="2.2" />
+    <path d="M280 254 C330 254, 330 208, 380 208" />
+    <path d="M280 304 C330 304, 330 212, 380 212" />
+  </g>
+
+  <!-- Center Join & Verification Hub -->
+  <g transform="translate(380, 126)">
+    <rect width="290" height="156" rx="12" fill="#171A18" stroke="#466B30" stroke-width="1.6" />
+    <text x="18" y="28" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="700" fill="#A8C987">CASE EVIDENCE STORE</text>
+    <text x="18" y="50" font-family="Inter, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">buildCaseEvidenceStore()</text>
+    <text x="18" y="76" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#E6E8E2">1. Join by exact case_id &amp; scope_id</text>
+    <text x="18" y="96" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#E6E8E2">2. Drop records with date &gt; as_of</text>
+    <text x="18" y="116" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#E6E8E2">3. Latest settled report per delivery</text>
+    <text x="18" y="136" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#A8C987">4. Attach immutable source_id refs</text>
+  </g>
+
+  <!-- Diverging edges to outputs -->
+  <g stroke="#668B4D" stroke-width="2" fill="none">
+    <path d="M670 176 C715 176, 715 130, 760 130" />
+    <path d="M670 204 L760 204" />
+    <path d="M670 232 C715 232, 715 278, 760 278" stroke="#C49A54" />
+  </g>
+
+  <!-- Right Provenance Outputs -->
+  <g transform="translate(760, 88)">
+    <rect width="328" height="72" rx="10" fill="#EDF3E6" stroke="#C7DAB3" />
+    <text x="16" y="24" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#3B5B27">OFFICIAL CSV EVIDENCE COLUMN</text>
+    <text x="16" y="44" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#20231F">evidence_refs: [{"source_id":"del_05",...}]</text>
+    <text x="16" y="60" font-family="Inter, sans-serif" font-size="11" fill="#3B5B27">100% of rows cite verified source records</text>
+
+    <g transform="translate(0, 84)">
+      <rect width="328" height="72" rx="10" fill="#FFFFFF" stroke="#DCDAD2" />
+      <text x="16" y="24" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#20231F">WORKSPACE EVIDENCE LIBRARY</text>
+      <text x="16" y="44" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#20231F">Interactive Audit Drawer &amp; /evidence</text>
+      <text x="16" y="60" font-family="Inter, sans-serif" font-size="11" fill="#777A72">Inspect every delivery, secondary ratio &amp; creative</text>
+    </g>
+
+    <g transform="translate(0, 168)">
+      <rect width="328" height="72" rx="10" fill="#FAF5EB" stroke="#E7D4B0" />
+      <text x="16" y="24" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#9A7230">IMMUTABLE DECISION HISTORY</text>
+      <text x="16" y="44" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#20231F">Versioned Approvals &amp; Replay Proof</text>
+      <text x="16" y="60" font-family="Inter, sans-serif" font-size="11" fill="#777A72">Deterministic replay verifies exact audit state</text>
+    </g>
+  </g>
+</svg>

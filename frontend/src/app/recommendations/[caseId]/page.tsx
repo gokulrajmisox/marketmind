@@ -1,6 +1,6 @@
 "use client";
 
-import React, { use, useCallback, useEffect, useState } from "react";
+import React, { use, useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   AlertTriangle,
@@ -9,12 +9,14 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   X,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { ComparisonList, ReadableRationale } from "@/components/ComparisonDetails";
 import { CreativePreview } from "@/components/CreativePreview";
 import { TransitionLink } from "@/components/MotionSystem";
 import { MotionDisclosure } from "@/components/motion/MotionDisclosure";
@@ -29,6 +31,7 @@ import { CategoryBadge, LifecycleBadge, StatusBadge } from "@/components/StatusB
 import {
   getDecisionDetail,
   implementDecision,
+  isAbortError,
   recordDecisionOutcome,
   reviewDecision,
   validateBudgetScenario,
@@ -83,21 +86,38 @@ export default function RecommendationReviewPage({
   const [obsSecPct, setObsSecPct] = useState("");
   const [obsNotes, setObsNotes] = useState("");
 
+  const reqIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
   const load = useCallback(() => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++reqIdRef.current;
+
     setLoading(true);
     setError(null);
-    getDecisionDetail(caseId)
+    getDecisionDetail(caseId, { signal: controller.signal })
       .then((d) => {
+        if (reqId !== reqIdRef.current) return;
         setData(d);
         setDraftAllocs(d.decision.allocations);
         setObsSpend(String(Math.max(0, d.request.budgetUsd - d.decision.unallocatedBudgetUsd)));
+        setError(null);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load recommendation"))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (reqId !== reqIdRef.current || isAbortError(err)) return;
+        setError(err instanceof Error ? err.message : "Failed to load recommendation");
+      })
+      .finally(() => {
+        if (reqId !== reqIdRef.current) return;
+        setLoading(false);
+      });
   }, [caseId]);
 
   useEffect(() => {
     load();
+    return () => abortRef.current?.abort();
   }, [load]);
 
   const handleApprove = async () => {
@@ -343,7 +363,17 @@ export default function RecommendationReviewPage({
       )}
 
       {!loading && error && (
-        <div role="alert" className="mm-surface rounded-lg p-6 text-sm text-[var(--danger)]">{error}</div>
+        <div role="alert" className="mm-surface rounded-lg p-6 border-[var(--danger)] space-y-3">
+          <p className="text-sm font-medium text-[var(--danger)]">{error}</p>
+          <button
+            type="button"
+            onClick={load}
+            className="inline-flex items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-secondary)]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Retry
+          </button>
+        </div>
       )}
 
       {!loading && data && req && dec && (
@@ -693,7 +723,7 @@ export default function RecommendationReviewPage({
 
               <motion.section {...sectionEnter(2)} className="mm-surface rounded-lg p-6 space-y-5">
                 <h2 className="text-base font-semibold">2. Why should it change &amp; do constraints hold?</h2>
-                <p className="text-pretty text-sm leading-relaxed text-[var(--text-primary)]">{dec.rationale}</p>
+                <ReadableRationale text={dec.rationale} />
 
                 <div className="rounded-md border bg-[var(--bg-secondary)]/40 p-3.5 text-xs text-[var(--text-secondary)]">
                   <strong className="text-[var(--text-primary)]">Client Question:</strong> {req.question}
@@ -878,28 +908,7 @@ export default function RecommendationReviewPage({
                 )}
 
                 {dec.comparisons.length > 0 && (
-                  <div className="space-y-3">
-                    {dec.comparisons.map((cmp, idx) => (
-                      <div key={idx} className="rounded-md border p-4 bg-[var(--bg-secondary)]/40 space-y-1.5 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold">
-                            {cmp.status === "analyzed" ? "Completed Split Comparison" : "Proposed Follow-up Test"}
-                          </span>
-                          <StatusBadge tone={cmp.status === "analyzed" ? "success" : "accent"}>
-                            {humanizeToken(String(cmp.status ?? "proposed"))}
-                          </StatusBadge>
-                        </div>
-                        {cmp.finding ? (
-                          <p className="text-[var(--text-primary)]">{String(cmp.finding)}</p>
-                        ) : null}
-                        {cmp.decision_rule ? (
-                          <p className="text-[var(--text-secondary)]">
-                            <strong>Success rule:</strong> {String(cmp.decision_rule)}
-                          </p>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
+                  <ComparisonList comparisons={dec.comparisons} />
                 )}
               </motion.section>
             </div>

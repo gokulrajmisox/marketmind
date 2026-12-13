@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 358" width="860" height="358" role="img" aria-label="1. Decision Quality — Oracle Counterfactual Regret % (Lower is Better)">
+  <rect width="860" height="358" rx="12" fill="#FFFFFF" stroke="#DCDAD2" stroke-width="1" />
+  <text x="24" y="34" font-family="Inter, -apple-system, sans-serif" font-size="17" font-weight="700" fill="#20231F">1. Decision Quality — Oracle Counterfactual Regret % (Lower is Better)</text>
+  <text x="24" y="54" font-family="Inter, -apple-system, sans-serif" font-size="12" fill="#777A72">Measured on labeled Synthetic Ground-Truth Track (n=12, known response curves; zero observational fabrication)</text>
+  <line x1="195" y1="74" x2="195" y2="306" stroke="#ECEBE5" stroke-width="1" /><text x="195" y="322" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10" fill="#777A72">0%</text>
+  <line x1="338" y1="74" x2="338" y2="306" stroke="#ECEBE5" stroke-width="1" /><text x="338" y="322" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10" fill="#777A72">10%</text>
+  <line x1="480" y1="74" x2="480" y2="306" stroke="#ECEBE5" stroke-width="1" /><text x="480" y="322" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10" fill="#777A72">20%</text>
+  <line x1="623" y1="74" x2="623" y2="306" stroke="#ECEBE5" stroke-width="1" /><text x="623" y="322" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10" fill="#777A72">30%</text>
+  <line x1="765" y1="74" x2="765" y2="306" stroke="#ECEBE5" stroke-width="1" /><text x="765" y="322" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10" fill="#777A72">40%</text>
+  
+      <g>
+        <text x="181" y="102" text-anchor="end" font-family="Inter, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#20231F">Equal (A)</text>
+        <rect x="195" y="88" width="570" height="20" rx="4" fill="#F5F4F0" />
+        <rect x="195" y="88" width="316" height="20" rx="4" fill="#C49A54" />
+        <text x="521" y="102" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="12" font-weight="500" fill="#20231F">22.17% regret</text>
+      </g>
+  
+      <g>
+        <text x="181" y="146" text-anchor="end" font-family="Inter, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#20231F">Historical (B)</text>
+        <rect x="195" y="132" width="570" height="20" rx="4" fill="#F5F4F0" />
+        <rect x="195" y="132" width="555" height="20" rx="4" fill="#C87568" />
+        <text x="760" y="146" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="12" font-weight="500" fill="#20231F">38.98% regret</text>
+      </g>
+  
+      <g>
+        <text x="181" y="190" text-anchor="end" font-family="Inter, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#20231F">Rule-Based (C)</text>
+        <rect x="195" y="176" width="570" height="20" rx="4" fill="#F5F4F0" />
+        <rect x="195" y="176" width="199" height="20" rx="4" fill="#C49A54" />
+        <text x="404" y="190" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="12" font-weight="500" fill="#20231F">13.98% regret</text>
+      </g>
+  
+      <g>
+        <text x="181" y="234" text-anchor="end" font-family="Inter, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#20231F">Risk-Adj (D)</text>
+        <rect x="195" y="220" width="570" height="20" rx="4" fill="#F5F4F0" />
+        <rect x="195" y="220" width="199" height="20" rx="4" fill="#C49A54" />
+        <text x="404" y="234" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="12" font-weight="500" fill="#20231F">13.98% regret</text>
+      </g>
+  
+      <g>
+        <text x="181" y="278" text-anchor="end" font-family="Inter, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#20231F">MarketMind (E)</text>
+        <rect x="195" y="264" width="570" height="20" rx="4" fill="#F5F4F0" />
+        <rect x="195" y="264" width="2" height="20" rx="4" fill="#6E9A4E" />
+        <text x="207" y="278" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="12" font-weight="700" fill="#20231F">0.00% regret</text>
+      </g>
+  <text x="24" y="342" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10" fill="#777A72">Generated from docs/benchmarks/benchmark-results.json | Seed=42 | Config=592d0701a5c99b9c</text>
+</svg>

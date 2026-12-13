@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" role="img" aria-label="MarketMind 8-Stage Evidence-Backed Decision Pipeline">
+  <rect width="1120" height="340" rx="16" fill="#F5F4F0" stroke="#DCDAD2" stroke-width="1.2" />
+  <text x="32" y="38" font-family="Inter, -apple-system, sans-serif" font-size="19" font-weight="700" fill="#20231F">Evidence-Backed Decision Intelligence Pipeline</text>
+  <text x="32" y="58" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="#777A72">Deterministic · Zero Future Leakage · Explicit Semantic Separation (Observed vs Posterior vs Hard Constraint)</text>
+
+  <!-- Row 1: Steps 1-4 -->
+  <g transform="translate(32, 82)">
+    <!-- Step 1 -->
+    <rect width="242" height="104" rx="10" fill="#FFFFFF" stroke="#DCDAD2" />
+    <text x="14" y="24" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#668B4D">STEP 01 · PARSE &amp; VALIDATE</text>
+    <text x="14" y="44" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#20231F">Request Contract</text>
+    <text x="14" y="65" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">Validates budget, as_of cutoff,</text>
+    <text x="14" y="81" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">objective, and secondary limit</text>
+    <text x="14" y="95" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#9A7230">Rejects inverted/malformed rows</text>
+
+    <path d="M242 52 L268 52" stroke="#668B4D" stroke-width="2" />
+    <polygon points="268,47 276,52 268,57" fill="#668B4D" />
+
+    <!-- Step 2 -->
+    <g transform="translate(276, 0)">
+      <rect width="242" height="104" rx="10" fill="#FFFFFF" stroke="#DCDAD2" />
+      <text x="14" y="24" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#668B4D">STEP 02 · CASE-SCOPED CUT</text>
+      <text x="14" y="44" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#20231F">Temporal Anti-Leakage</text>
+      <text x="14" y="65" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">Filters deliveries, outcomes &amp; caps</text>
+      <text x="14" y="81" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">strictly to date &lt;= request.as_of</text>
+      <text x="14" y="95" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#3B5B27">buildCaseEvidenceStore()</text>
+    </g>
+
+    <path d="M518 52 L544 52" stroke="#668B4D" stroke-width="2" />
+    <polygon points="544,47 552,52 544,57" fill="#668B4D" />
+
+    <!-- Step 3 -->
+    <g transform="translate(552, 0)">
+      <rect width="242" height="104" rx="10" fill="#FFFFFF" stroke="#DCDAD2" />
+      <text x="14" y="24" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#668B4D">STEP 03 · NORMALIZATION</text>
+      <text x="14" y="44" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#20231F">12-Dim Comparability</text>
+      <text x="14" y="65" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">Deduplicates records, checks</text>
+      <text x="14" y="81" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">market/creative/fatigue alignment</text>
+      <text x="14" y="95" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#777A72">Quarantines unsettled reports</text>
+    </g>
+
+    <path d="M794 52 L820 52" stroke="#668B4D" stroke-width="2" />
+    <polygon points="820,47 828,52 820,57" fill="#668B4D" />
+
+    <!-- Step 4 -->
+    <g transform="translate(828, 0)">
+      <rect width="228" height="104" rx="10" fill="#171A18" stroke="#2B312B" />
+      <text x="14" y="24" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#A8C987">STEP 04 · INFERENCE</text>
+      <text x="14" y="44" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Bayesian Posteriors</text>
+      <text x="14" y="65" font-family="Inter, sans-serif" font-size="11.5" fill="#C7CBC4">Gamma-Poisson outcomes/$</text>
+      <text x="14" y="81" font-family="Inter, sans-serif" font-size="11.5" fill="#C7CBC4">Beta-Binomial P(compliant)</text>
+      <text x="14" y="95" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#A8C987">Separates point vs posterior</text>
+    </g>
+  </g>
+
+  <!-- Vertical turn connector 4 -> 5 -->
+  <path d="M974 186 L974 206 L153 206 L153 216" fill="none" stroke="#668B4D" stroke-width="1.8" stroke-dasharray="5 4" />
+  <polygon points="148,214 153,222 158,214" fill="#668B4D" />
+
+  <!-- Row 2: Steps 5-8 -->
+  <g transform="translate(32, 222)">
+    <!-- Step 5 -->
+    <rect width="242" height="94" rx="10" fill="#FFFFFF" stroke="#DCDAD2" />
+    <text x="14" y="22" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#668B4D">STEP 05 · RESPONSE CURVES</text>
+    <text x="14" y="42" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#20231F">Hill / Log Diminishing</text>
+    <text x="14" y="62" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">LOOCV curve selection with</text>
+    <text x="14" y="78" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">safe extrapolation cap bounds</text>
+
+    <path d="M242 47 L268 47" stroke="#668B4D" stroke-width="2" />
+    <polygon points="268,42 276,47 268,52" fill="#668B4D" />
+
+    <!-- Step 6 -->
+    <g transform="translate(276, 0)">
+      <rect width="242" height="94" rx="10" fill="#171A18" stroke="#2B312B" />
+      <text x="14" y="22" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#A8C987">STEP 06 · OPTIMIZATION</text>
+      <text x="14" y="42" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Marginal Risk Solver</text>
+      <text x="14" y="62" font-family="Inter, sans-serif" font-size="11.5" fill="#C7CBC4">Maximizes risk-adjusted value</text>
+      <text x="14" y="78" font-family="Inter, sans-serif" font-size="11.5" fill="#C7CBC4">under P &gt;= 90% &amp; exact caps</text>
+    </g>
+
+    <path d="M518 47 L544 47" stroke="#668B4D" stroke-width="2" />
+    <polygon points="544,42 552,47 544,52" fill="#668B4D" />
+
+    <!-- Step 7 -->
+    <g transform="translate(552, 0)">
+      <rect width="242" height="94" rx="10" fill="#FAF5EB" stroke="#E7D4B0" />
+      <text x="14" y="22" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#9A7230">STEP 07 · SAFETY &amp; AUDIT</text>
+      <text x="14" y="42" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#20231F">12-Point Auditor</text>
+      <text x="14" y="62" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">Independently recomputes ratios</text>
+      <text x="14" y="78" font-family="Inter, sans-serif" font-size="11.5" fill="#777A72">&amp; enforces 5-field abstention</text>
+    </g>
+
+    <path d="M794 47 L820 47" stroke="#668B4D" stroke-width="2" />
+    <polygon points="820,42 828,47 820,52" fill="#668B4D" />
+
+    <!-- Step 8 -->
+    <g transform="translate(828, 0)">
+      <rect width="228" height="94" rx="10" fill="#EDF3E6" stroke="#C7DAB3" />
+      <text x="14" y="22" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#3B5B27">STEP 08 · DELIVER</text>
+      <text x="14" y="42" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#20231F">Review, DB &amp; CSV</text>
+      <text x="14" y="62" font-family="Inter, sans-serif" font-size="11.5" fill="#3B5B27">Human Approve/Decline +</text>
+      <text x="14" y="78" font-family="Inter, sans-serif" font-size="11.5" fill="#3B5B27">Official 8-col output.csv</text>
+    </g>
+  </g>
+</svg>

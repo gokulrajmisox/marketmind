@@ -1,17 +1,18 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Search } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, FilterX, RefreshCw, Search } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { CampaignCreativeFallback } from "@/components/CampaignCreativeFallback";
 import { TransitionLink } from "@/components/MotionSystem";
 import { PerformanceStatusBadge, StatusBadge } from "@/components/StatusBadge";
 import { useWorkspace } from "@/components/WorkspaceProvider";
-import { getCampaigns } from "@/lib/api";
+import { getCampaigns, isAbortError } from "@/lib/api";
 import type { CampaignListItem } from "@/lib/types";
 import { describeObjective, formatInteger, formatUsd, humanizeToken } from "@/lib/utils";
 
 export default function CampaignsPage() {
-  const { selectedCampaignId } = useWorkspace();
+  const { selectedCampaignId, setSelectedCampaignId } = useWorkspace();
   const [campaigns, setCampaigns] = useState<CampaignListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -20,13 +21,38 @@ export default function CampaignsPage() {
   const [perfFilter, setPerfFilter] = useState("all");
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
-  useEffect(() => {
+  const reqIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const loadCampaigns = useCallback(() => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++reqIdRef.current;
+
     setLoading(true);
-    getCampaigns(selectedCampaignId)
-      .then((res) => setCampaigns(res.campaigns))
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load campaigns"))
-      .finally(() => setLoading(false));
+    setError(null);
+
+    getCampaigns(selectedCampaignId, { signal: controller.signal })
+      .then((res) => {
+        if (reqId !== reqIdRef.current) return;
+        setCampaigns(res.campaigns);
+        setError(null);
+      })
+      .catch((err) => {
+        if (reqId !== reqIdRef.current || isAbortError(err)) return;
+        setError(err instanceof Error ? err.message : "Failed to load campaigns");
+      })
+      .finally(() => {
+        if (reqId !== reqIdRef.current) return;
+        setLoading(false);
+      });
   }, [selectedCampaignId]);
+
+  useEffect(() => {
+    loadCampaigns();
+    return () => abortRef.current?.abort();
+  }, [loadCampaigns]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -40,6 +66,19 @@ export default function CampaignsPage() {
       return true;
     });
   }, [campaigns, search, objective, perfFilter]);
+
+  const hasFilters =
+    selectedCampaignId !== "all" ||
+    search.trim().length > 0 ||
+    objective !== "all" ||
+    perfFilter !== "all";
+
+  const clearFilters = () => {
+    setSelectedCampaignId("all");
+    setSearch("");
+    setObjective("all");
+    setPerfFilter("all");
+  };
 
   return (
     <AppShell
@@ -55,14 +94,14 @@ export default function CampaignsPage() {
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search brand, campaign, metric..."
               aria-label="Search campaigns"
-              className="w-full min-h-[40px] sm:w-60 rounded-md border bg-[var(--bg-surface)] pl-8 pr-3 py-2 text-xs focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full min-h-[40px] sm:w-60 rounded-md border bg-[var(--bg-surface)] pl-8 pr-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>
           <select
             value={objective}
             onChange={(e) => setObjective(e.target.value)}
             aria-label="Filter by campaign objective"
-            className="min-h-[40px] rounded-md border bg-[var(--bg-surface)] px-3 py-2 text-xs"
+            className="min-h-[40px] rounded-md border bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)]"
           >
             <option value="all">All goals</option>
             <option value="cost_per_outcome">Lower cost per verified result</option>
@@ -73,7 +112,7 @@ export default function CampaignsPage() {
             value={perfFilter}
             onChange={(e) => setPerfFilter(e.target.value)}
             aria-label="Filter by performance status"
-            className="min-h-[40px] rounded-md border bg-[var(--bg-surface)] px-3 py-2 text-xs"
+            className="min-h-[40px] rounded-md border bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)]"
           >
             <option value="all">All statuses</option>
             <option value="Scale">Scale</option>
@@ -85,20 +124,48 @@ export default function CampaignsPage() {
       }
     >
       {loading && (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5" aria-busy="true">
           {[0, 1, 2, 3, 4, 5].map((i) => (
-            <div key={i} className="mm-surface rounded-lg h-72 animate-pulse bg-[var(--bg-secondary)]/70" />
+            <div
+              key={i}
+              className="mm-surface rounded-lg h-72 animate-pulse bg-[var(--bg-secondary)]/70"
+            />
           ))}
         </div>
       )}
 
       {!loading && error && (
-        <div role="alert" className="mm-surface rounded-lg p-6 text-sm text-[var(--danger)]">{error}</div>
+        <div role="alert" className="mm-surface rounded-lg p-6 border-[var(--danger)] space-y-3">
+          <p className="text-sm font-medium text-[var(--danger)]">{error}</p>
+          <button
+            type="button"
+            onClick={loadCampaigns}
+            className="inline-flex items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-secondary)]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Retry
+          </button>
+        </div>
       )}
 
       {!loading && !error && filtered.length === 0 && (
-        <div className="mm-surface rounded-lg p-12 text-center text-sm text-[var(--text-muted)]">
-          No campaigns match your current filter.
+        <div className="mm-surface rounded-lg px-6 py-12 text-center space-y-3">
+          <p className="text-base font-semibold text-[var(--text-primary)]">
+            No campaigns match your current filters
+          </p>
+          <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+            Reset your search, objective, status, or global Client Context filter to browse all campaigns.
+          </p>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-[var(--text-primary)] px-4 py-2 text-xs font-medium text-[var(--bg-primary)] hover:opacity-90"
+            >
+              <FilterX className="h-3.5 w-3.5" />
+              Clear filters
+            </button>
+          )}
         </div>
       )}
 
@@ -106,17 +173,19 @@ export default function CampaignsPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((c) => {
             const obj = describeObjective(c.primaryObjective);
+            const hasImage = Boolean(c.previewImage && !brokenImages[c.campaignId]);
             return (
               <TransitionLink
                 key={c.campaignId}
                 href={`/campaigns/${c.campaignId}`}
+                data-testid={`campaign-card-${c.campaignId}`}
                 className="mm-surface mm-card-interactive rounded-lg overflow-hidden flex flex-col group active:scale-[0.99]"
               >
                 <div className="h-44 bg-[var(--bg-secondary)] mm-media-outline flex items-center justify-center overflow-hidden border-b relative">
-                  {c.previewImage && !brokenImages[c.campaignId] ? (
+                  {hasImage ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={c.previewImage}
+                      src={c.previewImage!}
                       alt={`${c.brand} creative preview`}
                       className="h-full w-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                       loading="lazy"
@@ -125,15 +194,18 @@ export default function CampaignsPage() {
                       }
                     />
                   ) : (
-                    <span className="text-xs text-[var(--text-muted)] px-4 text-center">
-                      {c.brand} · Ad Creatives Available
-                    </span>
+                    <CampaignCreativeFallback
+                      brand={c.brand}
+                      objective={c.primaryObjective}
+                      adsCount={c.campaignAdsCount}
+                      compact
+                    />
                   )}
-                  <div className="absolute top-3 left-3 flex flex-wrap gap-1.5">
+                  <div className="absolute top-2.5 left-2.5 z-20 flex flex-wrap gap-1.5 rounded-md bg-[var(--bg-surface)]/92 p-1 shadow-xs backdrop-blur-xs">
                     <StatusBadge tone="neutral">{c.brand}</StatusBadge>
                     <PerformanceStatusBadge status={c.performanceStatus ?? "Watch"} />
                   </div>
-                  <div className="absolute top-3 right-3">
+                  <div className="absolute top-2.5 right-2.5 z-20 rounded-md bg-[var(--bg-surface)]/92 p-1 shadow-xs backdrop-blur-xs">
                     <StatusBadge tone="accent">{formatUsd(c.totalBudgetUsd)}</StatusBadge>
                   </div>
                 </div>
@@ -141,7 +213,9 @@ export default function CampaignsPage() {
                 <div className="p-5 flex-1 flex flex-col justify-between gap-4">
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                      <span>{c.campaignAdsCount} ads · {formatUsd(c.actualSpendUsd)} spent</span>
+                      <span>
+                        {c.campaignAdsCount} ads · {formatUsd(c.actualSpendUsd)} spent
+                      </span>
                       <span>{c.requestCount} reviews</span>
                     </div>
                     <h2 className="text-base font-semibold tracking-tight group-hover:text-[var(--accent-dark)] transition-colors duration-150">

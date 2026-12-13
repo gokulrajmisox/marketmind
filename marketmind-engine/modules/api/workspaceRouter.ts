@@ -1,8 +1,9 @@
-import express, { Request, Response, Router } from 'express';
+import express, { NextFunction, Request, Response, Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
+  buildCaseEvidenceStore,
   MountedHackerrankDataset,
   hashEvidencePayload,
   loadMountedHackerrankDataset,
@@ -12,114 +13,72 @@ import { evaluateOptionAtSpend } from '../optimizer/budgetOptimizer';
 import { DecisionMemoryStore } from '../memory/decisionMemory';
 import { MarketingRequest, StructuredDecision } from '../domain/types';
 import { resolveSafeWorkspacePath } from '../ingestion/evidenceLoader';
-import { parseCsv, serializeCsv } from '../ingestion/csvParser';
-import { SupabaseWorkspaceBridge } from '../storage/supabaseSync';
+import { parseCsv } from '../ingestion/csvParser';
+import { ingestMarketingRequestsCsv } from '../ingestion/csvIngestion';
+import {
+  buildCampaignPerformanceCsv,
+  buildDecisionHistoryCsv,
+  buildEvaluationResultsCsv,
+  buildOfficialOutputRowFromDecision,
+  OFFICIAL_HACKERRANK_OUTPUT_HEADERS,
+  OfficialOutputRow,
+  serializeOfficialOutputCsv,
+  validateOfficialOutputCsvString,
+} from '../export/officialCsvExporter';
+import { fromMicroUsd, reconcileBudgetExact, toMicroUsd } from '../statistics/decimalMath';
+import {
+  ActualOutcomeView,
+  AuditEventRecord,
+  BudgetScenarioView,
+  ConcurrencyConflictError,
+  ConstraintCheckView,
+  createWorkspaceRepository,
+  DbContextScope,
+  DecisionCategory,
+  DecisionVersionRecord,
+  FinancialInvariantError,
+  LifecycleStatus,
+  WorkspaceAllocation,
+  WorkspaceRepository,
+} from '../storage/database';
+import {
+  redactEnvConfigForDiagnostics,
+  ValidatedEnvironmentConfig,
+  validateEnvironmentConfig,
+} from '../storage/envConfig';
+import {
+  AuthenticatedRequest,
+  AuthPrincipal,
+  canAccessCampaignOrClient,
+  createAuthMiddlewares,
+  hasMinimumRole,
+  isUnrestrictedClientAccess,
+  MarketMindAuthService,
+} from '../security/auth';
+import {
+  checkOrReplayIdempotency,
+  createRateLimiter,
+  hashClientIp,
+  SAFE_ID_REGEX,
+  sanitizeErrorMessage,
+  validateObjectBody,
+} from '../security/httpSecurity';
 
-export type LifecycleStatus =
-  | 'generated'
-  | 'pending_review'
-  | 'approved'
-  | 'rejected'
-  | 'modified'
-  | 'implemented'
-  | 'outcome_recorded'
-  | 'evaluated';
+export type {
+  ActualOutcomeView,
+  AuditEventRecord,
+  BudgetScenarioView,
+  ConstraintCheckView,
+  DecisionCategory,
+  DecisionVersionRecord,
+  LifecycleStatus,
+  WorkspaceAllocation,
+};
 
-export type DecisionCategory =
-  | 'increase_budget'
-  | 'reduce_budget'
-  | 'reallocate_budget'
-  | 'test_new_creative'
-  | 'monitor_performance'
-  | 'insufficient_evidence'
-  | 'keep_budget_unallocated';
-
-export interface WorkspaceAllocation {
-  adId: string;
-  scopeId: string;
-  allocationUsd: number;
-}
-
-export interface ConstraintCheckView {
-  constraintName: string;
-  constraintType: 'secondary_metric' | 'budget_cap' | 'scope_cap' | 'ad_limit' | 'eligibility';
-  operator: string | null;
-  thresholdValue: number | null;
-  observedValue: number | null;
-  passed: boolean | null;
-  status: 'passed' | 'failed' | 'pending' | 'unavailable';
-  detail: string;
-}
-
-export interface DecisionVersionRecord {
-  decisionId: string;
-  caseId: string;
-  campaignId: string;
-  versionNumber: number;
-  parentDecisionId: string | null;
-  status: LifecycleStatus;
-  category: DecisionCategory;
-  summary: string;
-  rationale: string;
-  allocations: WorkspaceAllocation[];
-  unallocatedBudgetUsd: number;
-  decisionMetrics: Array<Record<string, unknown>>;
-  creativeRecommendations: Array<Record<string, unknown>>;
-  comparisons: Array<Record<string, unknown>>;
-  evidenceRefs: Array<{ sourceId: string; sourceTable: string; detail: string; reportingPeriod: string | null }>;
-  snapshotHash: string;
-  checks: ConstraintCheckView[];
-  createdAt: string;
-}
-
-export interface AuditEventRecord {
-  auditId: string;
-  decisionId: string;
-  caseId: string;
-  campaignId: string;
-  brand: string;
-  versionNumber: number;
-  fromStatus: string | null;
-  toStatus: LifecycleStatus;
-  actor: string;
-  eventType:
-    | 'recommendation_created'
-    | 'evidence_reviewed'
-    | 'decision_approved'
-    | 'decision_rejected'
-    | 'decision_modified'
-    | 'budget_change_confirmed'
-    | 'outcome_recorded'
-    | 'decision_evaluated';
-  reasonCode: string | null;
-  reasonText: string | null;
-  createdAt: string;
-}
-
-export interface ActualOutcomeView {
-  outcomeId: string;
-  decisionId: string;
-  caseId: string;
-  observedSpendUsd: number;
-  qualifyingOutcomes: number;
-  observedPrimaryValue: number | null;
-  observedSecondaryPct: number | null;
-  metSecondaryLimit: boolean | null;
-  windowStart: string;
-  windowEnd: string;
-  notes: string | null;
-  recordedAt: string;
-}
-
-export interface BudgetScenarioView {
-  scenarioId: string;
-  caseId: string;
-  name: string;
-  scenarioKind: 'current' | 'recommended' | 'hypothetical';
-  allocations: WorkspaceAllocation[];
-  unallocatedBudgetUsd: number;
-  notes: string | null;
-  createdAt: string;
+export interface WorkspaceRouterOptions {
+  repo?: WorkspaceRepository;
+  envConfig?: ValidatedEnvironmentConfig;
+  authService?: MarketMindAuthService;
 }
 
 const VALID_TRANSITIONS: Record<LifecycleStatus, LifecycleStatus[]> = {
@@ -133,85 +92,99 @@ const VALID_TRANSITIONS: Record<LifecycleStatus, LifecycleStatus[]> = {
   evaluated: [],
 };
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ALLOWED_SCOPES = new Set(['scored', 'sample', 'all']);
+
 export async function createWorkspaceRouter(
   workspaceRoot: string,
   memoryStore: DecisionMemoryStore,
+  options?: WorkspaceRouterOptions,
 ): Promise<Router> {
   const router = express.Router();
+  const envConfig = options?.envConfig ?? validateEnvironmentConfig(workspaceRoot);
+  const authService = options?.authService ?? new MarketMindAuthService(envConfig);
+  const repo = options?.repo ?? (await createWorkspaceRepository(envConfig, workspaceRoot));
   const dataset = await loadMountedHackerrankDataset(workspaceRoot);
-  const sqliteMod = await import('node:sqlite');
-  const dbDir = process.env.VERCEL
-    ? path.join('/tmp', 'marketmind_data')
-    : path.resolve(workspaceRoot, 'data');
-  fs.mkdirSync(dbDir, { recursive: true });
-  const db = new sqliteMod.DatabaseSync(path.join(dbDir, 'marketmind_workspace.db'));
-  const supabaseBridge = new SupabaseWorkspaceBridge();
 
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS ws_decisions (
-      decision_id TEXT PRIMARY KEY,
-      case_id TEXT NOT NULL,
-      campaign_id TEXT NOT NULL,
-      version_number INTEGER NOT NULL,
-      parent_decision_id TEXT,
-      status TEXT NOT NULL,
-      category TEXT NOT NULL,
-      summary TEXT NOT NULL,
-      rationale TEXT NOT NULL,
-      allocations_json TEXT NOT NULL,
-      unallocated_budget_usd REAL NOT NULL,
-      decision_metrics_json TEXT NOT NULL,
-      creative_recommendations_json TEXT NOT NULL,
-      comparisons_json TEXT NOT NULL,
-      evidence_refs_json TEXT NOT NULL,
-      snapshot_hash TEXT NOT NULL,
-      checks_json TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      UNIQUE (case_id, version_number)
-    );
-    CREATE TABLE IF NOT EXISTS ws_audit (
-      audit_id TEXT PRIMARY KEY,
-      decision_id TEXT NOT NULL,
-      case_id TEXT NOT NULL,
-      campaign_id TEXT NOT NULL,
-      brand TEXT NOT NULL,
-      version_number INTEGER NOT NULL,
-      from_status TEXT,
-      to_status TEXT NOT NULL,
-      actor TEXT NOT NULL,
-      event_type TEXT NOT NULL,
-      reason_code TEXT,
-      reason_text TEXT,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS ws_outcomes (
-      outcome_id TEXT PRIMARY KEY,
-      decision_id TEXT NOT NULL,
-      case_id TEXT NOT NULL,
-      observed_spend_usd REAL NOT NULL,
-      qualifying_outcomes INTEGER NOT NULL,
-      observed_primary_value REAL,
-      observed_secondary_pct REAL,
-      met_secondary_limit INTEGER,
-      window_start TEXT NOT NULL,
-      window_end TEXT NOT NULL,
-      notes TEXT,
-      recorded_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS ws_scenarios (
-      scenario_id TEXT PRIMARY KEY,
-      case_id TEXT NOT NULL,
-      name TEXT NOT NULL,
-      scenario_kind TEXT NOT NULL,
-      allocations_json TEXT NOT NULL,
-      unallocated_budget_usd REAL NOT NULL,
-      notes TEXT,
-      created_at TEXT NOT NULL
-    );
-  `);
+  const authMw = createAuthMiddlewares(authService, {
+    requireAuthForReads: envConfig.requireAuthForReads,
+  });
+
+  const mutationLimiter = createRateLimiter({
+    name: 'workspace_mutations',
+    windowMs: envConfig.rateLimitWindowMs,
+    maxRequests: envConfig.rateLimitMaxMutations,
+  });
+  const exportLimiter = createRateLimiter({
+    name: 'workspace_exports',
+    windowMs: envConfig.rateLimitWindowMs,
+    maxRequests: envConfig.rateLimitMaxExports,
+  });
+  const authLimiter = createRateLimiter({
+    name: 'workspace_auth',
+    windowMs: envConfig.rateLimitWindowMs,
+    maxRequests: envConfig.rateLimitMaxAuth,
+  });
 
   const engineCache = new Map<string, StructuredDecision>();
+  const initialDecisionCache = new Map<string, DecisionVersionRecord>();
+  const importedRequestsByCase = new Map<string, MarketingRequest>();
+  let lastEvaluatedAt: string | null = null;
+
+  router.use(authMw.parseCredentials);
+
+  function dbScopeFor(req?: AuthenticatedRequest): DbContextScope {
+    const p = req?.principal;
+    if (!p) return { tenantId: 'mm_default', clientId: null };
+    const singleClient =
+      !isUnrestrictedClientAccess(p) &&
+      p.allowedClients.length === 1 &&
+      p.allowedCampaigns.length === 0
+        ? p.allowedClients[0]
+        : null;
+    return {
+      tenantId: p.tenantId || 'mm_default',
+      clientId: singleClient,
+    };
+  }
+
+  function principalAllowsCampaign(principal: AuthPrincipal | undefined, campaignId: string, clientId?: string): boolean {
+    if (!principal) return true;
+    return canAccessCampaignOrClient(principal, { campaignId, clientId });
+  }
+
+  async function logSecurityEvent(
+    req: AuthenticatedRequest,
+    params: {
+      action: string;
+      resourceType: string;
+      resourceId: string | null;
+      clientId?: string | null;
+      statusCode: number;
+      idempotencyKey?: string | null;
+      detail?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    try {
+      await repo.recordSecurityAuditLog({
+        tenantId: req.principal?.tenantId ?? 'mm_default',
+        clientId: params.clientId ?? null,
+        actorId: req.principal?.actorId ?? 'anonymous',
+        actorRole: req.principal?.role ?? 'anonymous',
+        action: params.action,
+        resourceType: params.resourceType,
+        resourceId: params.resourceId,
+        httpMethod: req.method,
+        route: req.originalUrl.split('?')[0],
+        statusCode: params.statusCode,
+        ipHash: hashClientIp(req.ip),
+        idempotencyKey: params.idempotencyKey ?? null,
+        detail: params.detail,
+      });
+    } catch {
+      // Security audit log failure should never crash an already-committed response
+    }
+  }
 
   function inferSourceTable(sourceId: string): string {
     if (sourceId.startsWith('outcome-report')) return 'outcome_reports';
@@ -224,6 +197,17 @@ export async function createWorkspaceRouter(
     return 'marketing_requests';
   }
 
+  function findRequestByCaseId(caseId: string): MarketingRequest | null {
+    const imported = importedRequestsByCase.get(caseId);
+    if (imported) return imported;
+    if (!dataset) return null;
+    return (
+      dataset.sampleRequests.find((r) => r.caseId === caseId) ??
+      dataset.scoredRequests.find((r) => r.caseId === caseId) ??
+      null
+    );
+  }
+
   function validateAllocations(
     req: MarketingRequest,
     allocs: WorkspaceAllocation[],
@@ -231,10 +215,10 @@ export async function createWorkspaceRouter(
   ): { valid: boolean; totalAllocatedUsd: number; unallocatedBudgetUsd: number; checks: ConstraintCheckView[] } {
     const checks: ConstraintCheckView[] = [];
     let valid = true;
-    let totalAllocated = 0;
+    let totalAllocatedMicro = 0n;
     const scopeMap = new Map(ds.scopes.map((s) => [s.scopeId, s]));
     const adSet = new Set(ds.creatives.map((c) => c.adId));
-    const scopeTotals = new Map<string, number>();
+    const scopeTotalsMicro = new Map<string, bigint>();
 
     const delByScopeAd = new Map<string, typeof ds.deliveries>();
     for (const d of ds.deliveries) {
@@ -267,8 +251,10 @@ export async function createWorkspaceRouter(
         });
         continue;
       }
-      totalAllocated += a.allocationUsd;
-      scopeTotals.set(a.scopeId, (scopeTotals.get(a.scopeId) ?? 0) + a.allocationUsd);
+
+      const amtMicro = toMicroUsd(a.allocationUsd);
+      totalAllocatedMicro += amtMicro;
+      scopeTotalsMicro.set(a.scopeId, (scopeTotalsMicro.get(a.scopeId) ?? 0n) + amtMicro);
 
       if (!adSet.has(a.adId)) {
         valid = false;
@@ -311,7 +297,7 @@ export async function createWorkspaceRouter(
             detail: `Placement ${a.scopeId} belongs to ${scope.caseId}, not ${req.caseId}.`,
           });
         }
-        if (scope.eligible === false && a.allocationUsd > 0) {
+        if (scope.eligible === false && amtMicro > 0n) {
           valid = false;
           checks.push({
             constraintName: `scope_eligible_${a.scopeId}`,
@@ -330,7 +316,8 @@ export async function createWorkspaceRouter(
         .filter((l) => l.scopeId === a.scopeId && l.adId === a.adId && l.effectiveOn <= req.asOf)
         .sort((x, y) => y.reportedOn.localeCompare(x.reportedOn))[0];
       if (adCap && adCap.maxSpendUsd !== null) {
-        const passed = a.allocationUsd <= adCap.maxSpendUsd + 0.01;
+        const capMicro = toMicroUsd(adCap.maxSpendUsd);
+        const passed = amtMicro <= capMicro + 100n;
         if (!passed) valid = false;
         checks.push({
           constraintName: `ad_cap_${a.adId}_${a.scopeId}`,
@@ -346,7 +333,7 @@ export async function createWorkspaceRouter(
         });
       }
 
-      if (a.allocationUsd > 0) {
+      if (amtMicro > 0n) {
         const dels = delByScopeAd.get(`${a.scopeId}__${a.adId}`) ?? [];
         const settledSecs = dels
           .flatMap((d) => secByDelivery.get(d.deliveryId) ?? [])
@@ -391,41 +378,49 @@ export async function createWorkspaceRouter(
       }
     }
 
-    for (const [scopeId, sum] of scopeTotals.entries()) {
+    for (const [scopeId, sumMicro] of scopeTotalsMicro.entries()) {
       const scope = scopeMap.get(scopeId);
       if (scope && scope.maxSpendUsd !== null) {
-        const passed = sum <= scope.maxSpendUsd + 0.01;
+        const capMicro = toMicroUsd(scope.maxSpendUsd);
+        const passed = sumMicro <= capMicro + 100n;
         if (!passed) valid = false;
+        const sumUsd = fromMicroUsd(sumMicro, 2);
         checks.push({
           constraintName: `scope_cap_${scopeId}`,
           constraintType: 'scope_cap',
           operator: '<=',
           thresholdValue: scope.maxSpendUsd,
-          observedValue: sum,
+          observedValue: sumUsd,
           passed,
           status: passed ? 'passed' : 'failed',
-          detail: `${scope.region ?? scope.country} placement ($${sum.toFixed(0)}) vs cap $${scope.maxSpendUsd.toFixed(0)}`,
+          detail: `${scope.region ?? scope.country} placement ($${sumUsd.toFixed(0)}) vs cap $${scope.maxSpendUsd.toFixed(0)}`,
         });
       }
     }
 
-    const budgetPassed = totalAllocated <= req.budgetUsd + 0.01;
+    const budgetMicro = toMicroUsd(req.budgetUsd);
+    const unallocMicro = budgetMicro - totalAllocatedMicro;
+    const budgetPassed = totalAllocatedMicro <= budgetMicro + 100n;
     if (!budgetPassed) valid = false;
+
+    const totalAllocatedUsd = fromMicroUsd(totalAllocatedMicro, 2);
+    const unallocatedBudgetUsd = fromMicroUsd(unallocMicro < 0n ? 0n : unallocMicro, 2);
+
     checks.push({
       constraintName: 'total_request_budget',
       constraintType: 'budget_cap',
       operator: '<=',
       thresholdValue: req.budgetUsd,
-      observedValue: Math.round(totalAllocated * 100) / 100,
+      observedValue: totalAllocatedUsd,
       passed: budgetPassed,
       status: budgetPassed ? 'passed' : 'failed',
-      detail: `Allocated $${totalAllocated.toFixed(2)} of $${req.budgetUsd.toFixed(2)} budget`,
+      detail: `Allocated $${totalAllocatedUsd.toFixed(2)} of $${req.budgetUsd.toFixed(2)} budget`,
     });
 
     return {
       valid,
-      totalAllocatedUsd: Math.round(totalAllocated * 100) / 100,
-      unallocatedBudgetUsd: Math.round(Math.max(0, req.budgetUsd - totalAllocated) * 100) / 100,
+      totalAllocatedUsd,
+      unallocatedBudgetUsd,
       checks,
     };
   }
@@ -455,7 +450,9 @@ export async function createWorkspaceRouter(
   function buildInitialDecisionForRequest(
     req: MarketingRequest,
     ds: MountedHackerrankDataset,
+    tenantId = 'mm_default',
   ): DecisionVersionRecord {
+    const cfg = loadDefaultConfig();
     const worked = ds.workedPlans.get(req.caseId);
     let allocs: WorkspaceAllocation[] = [];
     let unallocUsd = req.budgetUsd;
@@ -476,7 +473,7 @@ export async function createWorkspaceRouter(
 
     if (worked && workedCheck?.valid) {
       allocs = workedAllocs;
-      unallocUsd = worked.unallocatedBudgetUsd;
+      unallocUsd = workedCheck.unallocatedBudgetUsd;
       decisionMetrics = worked.decisionMetrics;
       creativeRecs = worked.creativeRecommendations;
       comparisons = worked.comparisons;
@@ -490,7 +487,10 @@ export async function createWorkspaceRouter(
     } else {
       let engineDecision = engineCache.get(req.caseId);
       if (!engineDecision) {
-        engineDecision = runDecisionEngine(req, ds.evidenceStore);
+        const caseStore = buildCaseEvidenceStore(ds, req);
+        engineDecision = runDecisionEngine(req, caseStore, {
+          statistics: { ...cfg.statistics, stalenessMaxDays: 90 },
+        });
         engineCache.set(req.caseId, engineDecision);
       }
       allocs = engineDecision.allocations.map((a) => {
@@ -517,16 +517,16 @@ export async function createWorkspaceRouter(
         secondary: {
           name: ev.secondaryMetric.name,
           value: ev.secondaryMetric.value,
-          unit: '%',
+          unit: 'percent',
           status: ev.constraintCheck.verdict === 'unresolved_insufficient_evidence' ? 'pending' : 'confirmed',
           operator: ev.constraintCheck.operator,
           limit: ev.constraintCheck.thresholdPct,
           meets_limit:
-            ev.constraintCheck.verdict === 'compliant'
-              ? true
-              : ev.constraintCheck.verdict === 'unresolved_insufficient_evidence'
-                ? null
-                : false,
+            !ev.constraintCheck.denominatorValid
+              ? null
+              : ev.constraintCheck.hardConstraintFeasible,
+          posterior_compliance_probability: ev.constraintCheck.posteriorComplianceProbability,
+          feasibility_class: ev.constraintCheck.feasibilityClass,
         },
       }));
       if (engineDecision.experimentRecommendation.recommended) {
@@ -549,8 +549,9 @@ export async function createWorkspaceRouter(
     }
 
     const val = validateAllocations(req, allocs, ds);
+    const allocated = val.totalAllocatedUsd;
+    unallocUsd = val.unallocatedBudgetUsd;
     const category = classifyCategory(allocs, unallocUsd, req.budgetUsd, creativeRecs, comparisons, rationale);
-    const allocated = Math.round(Math.max(0, req.budgetUsd - unallocUsd) * 100) / 100;
     const summary =
       allocs.length === 0
         ? `Keep $${unallocUsd.toFixed(0)} unallocated`
@@ -558,10 +559,17 @@ export async function createWorkspaceRouter(
 
     return {
       decisionId: `dec_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      tenantId,
+      clientId: req.clientId,
       caseId: req.caseId,
       campaignId: req.campaignId,
       versionNumber: 1,
       parentDecisionId: null,
+      modelVersion: cfg.modelVersion,
+      optimizerVersion: cfg.optimizerVersion,
+      requestBudgetUsd: req.budgetUsd,
+      allocatedBudgetUsd: allocated,
+      idempotencyKey: null,
       status: 'pending_review',
       category,
       summary,
@@ -578,222 +586,141 @@ export async function createWorkspaceRouter(
     };
   }
 
-  function rowToDecision(row: Record<string, unknown>): DecisionVersionRecord {
+  function buildEvidenceSnapshotPayload(rec: DecisionVersionRecord, req: MarketingRequest) {
+    const sha = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ caseId: req.caseId, asOf: req.asOf, evidenceRefs: rec.evidenceRefs }))
+      .digest('hex');
     return {
-      decisionId: String(row.decision_id),
-      caseId: String(row.case_id),
-      campaignId: String(row.campaign_id),
-      versionNumber: Number(row.version_number),
-      parentDecisionId: row.parent_decision_id ? String(row.parent_decision_id) : null,
-      status: String(row.status) as LifecycleStatus,
-      category: String(row.category) as DecisionCategory,
-      summary: String(row.summary),
-      rationale: String(row.rationale),
-      allocations: JSON.parse(String(row.allocations_json)) as WorkspaceAllocation[],
-      unallocatedBudgetUsd: Number(row.unallocated_budget_usd),
-      decisionMetrics: JSON.parse(String(row.decision_metrics_json)) as Array<Record<string, unknown>>,
-      creativeRecommendations: JSON.parse(String(row.creative_recommendations_json)) as Array<Record<string, unknown>>,
-      comparisons: JSON.parse(String(row.comparisons_json)) as Array<Record<string, unknown>>,
-      evidenceRefs: JSON.parse(String(row.evidence_refs_json)) as DecisionVersionRecord['evidenceRefs'],
-      snapshotHash: String(row.snapshot_hash),
-      checks: JSON.parse(String(row.checks_json)) as ConstraintCheckView[],
-      createdAt: String(row.created_at),
+      tenantId: rec.tenantId,
+      clientId: rec.clientId,
+      decisionId: rec.decisionId,
+      caseId: rec.caseId,
+      snapshotSha256: sha,
+      sourceObservationIds: rec.evidenceRefs.map((e) => e.sourceId),
+      reportingPeriods: Array.from(
+        new Set(rec.evidenceRefs.map((e) => e.reportingPeriod).filter((p): p is string => Boolean(p))),
+      ),
+      evidencePayload: rec.evidenceRefs,
+      statisticalAssumptions: [
+        'Temporal cutoff strictly enforced: only evidence settled on or before as_of is admitted.',
+        'Hard constraints (budget, scope caps, ad limits, eligibility, secondary metric) override optimization.',
+      ],
+      uncertaintySummary: {
+        checksPassed: rec.checks.filter((c) => c.passed === true).length,
+        checksFailed: rec.checks.filter((c) => c.passed === false).length,
+        checksPending: rec.checks.filter((c) => c.status === 'pending').length,
+      },
     };
   }
 
-  function persistDecisionAndAudit(
-    rec: DecisionVersionRecord,
-    brand: string,
-    audit: Omit<AuditEventRecord, 'auditId' | 'decisionId' | 'caseId' | 'campaignId' | 'brand' | 'versionNumber' | 'createdAt'> & { createdAt?: string },
-  ): void {
-    db.prepare(
-      `INSERT INTO ws_decisions (
-        decision_id, case_id, campaign_id, version_number, parent_decision_id, status, category,
-        summary, rationale, allocations_json, unallocated_budget_usd, decision_metrics_json,
-        creative_recommendations_json, comparisons_json, evidence_refs_json, snapshot_hash, checks_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      rec.decisionId,
-      rec.caseId,
-      rec.campaignId,
-      rec.versionNumber,
-      rec.parentDecisionId,
-      rec.status,
-      rec.category,
-      rec.summary,
-      rec.rationale,
-      JSON.stringify(rec.allocations),
-      rec.unallocatedBudgetUsd,
-      JSON.stringify(rec.decisionMetrics),
-      JSON.stringify(rec.creativeRecommendations),
-      JSON.stringify(rec.comparisons),
-      JSON.stringify(rec.evidenceRefs),
-      rec.snapshotHash,
-      JSON.stringify(rec.checks),
-      rec.createdAt,
-    );
-
-    const auditId = `aud_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-    const auditCreatedAt = audit.createdAt ?? rec.createdAt;
-    db.prepare(
-      `INSERT INTO ws_audit (
-        audit_id, decision_id, case_id, campaign_id, brand, version_number,
-        from_status, to_status, actor, event_type, reason_code, reason_text, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      auditId,
-      rec.decisionId,
-      rec.caseId,
-      rec.campaignId,
-      brand,
-      rec.versionNumber,
-      audit.fromStatus,
-      audit.toStatus,
-      audit.actor,
-      audit.eventType,
-      audit.reasonCode,
-      audit.reasonText,
-      auditCreatedAt,
-    );
-
-    void supabaseBridge.syncDecisionAndAudit(rec, {
-      auditId,
-      decisionId: rec.decisionId,
-      caseId: rec.caseId,
-      campaignId: rec.campaignId,
-      brand,
-      versionNumber: rec.versionNumber,
-      fromStatus: audit.fromStatus,
-      toStatus: audit.toStatus,
-      actor: audit.actor,
-      eventType: audit.eventType,
-      reasonCode: audit.reasonCode,
-      reasonText: audit.reasonText,
-      createdAt: auditCreatedAt,
-    });
-  }
-
-  // Seed initial worked decisions (37 sample cases + first 25 scored cases) on first boot if empty
+  // Seed initial worked decisions (37 sample cases + first 30 scored cases) on first boot if DB is empty
   if (dataset) {
-    const existingCountRow = db.prepare('SELECT COUNT(*) as cnt FROM ws_decisions').get() as { cnt: number };
-    const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
-    if (existingCountRow.cnt === 0) {
+    const defaultScope: DbContextScope = { tenantId: 'mm_default', clientId: null };
+    const existingCount = await repo.countDecisions(defaultScope);
+    if (existingCount === 0) {
+      const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
       const seedRequests = [
         ...dataset.sampleRequests,
         ...dataset.scoredRequests.slice(0, 30),
       ];
       for (const req of seedRequests) {
-        const rec = buildInitialDecisionForRequest(req, dataset);
+        const rec = buildInitialDecisionForRequest(req, dataset, 'mm_default');
         const brand = campById.get(req.campaignId)?.brand ?? req.clientId;
-        persistDecisionAndAudit(rec, brand, {
-          fromStatus: 'generated',
-          toStatus: 'pending_review',
-          actor: 'MarketMind Planner',
-          eventType: 'recommendation_created',
-          reasonCode: null,
-          reasonText: rec.summary,
+        await repo.createDecisionVersionAtomic(defaultScope, {
+          decision: rec,
+          audit: {
+            tenantId: 'mm_default',
+            clientId: req.clientId,
+            decisionId: rec.decisionId,
+            caseId: rec.caseId,
+            campaignId: rec.campaignId,
+            brand,
+            versionNumber: rec.versionNumber,
+            fromStatus: 'generated',
+            toStatus: 'pending_review',
+            actor: 'MarketMind Planner',
+            actorRole: 'system',
+            eventType: 'recommendation_created',
+            reasonCode: null,
+            reasonText: rec.summary,
+            createdAt: rec.createdAt,
+          },
+          evidenceSnapshot: buildEvidenceSnapshotPayload(rec, req),
         });
       }
     }
-
-    if (supabaseBridge.isConfigured) {
-      const allSeededRows = db.prepare('SELECT * FROM ws_decisions').all() as Array<Record<string, unknown>>;
-      const allSeededAudits = db.prepare('SELECT * FROM ws_audit').all() as Array<Record<string, unknown>>;
-      void supabaseBridge
-        .seedCatalogSnapshot(dataset)
-        .then(() =>
-          supabaseBridge.syncInitialSeedBatch(
-            allSeededRows.map((r) => rowToDecision(r)),
-            allSeededAudits.map((a) => ({
-              auditId: String(a.audit_id),
-              decisionId: String(a.decision_id),
-              caseId: String(a.case_id),
-              campaignId: String(a.campaign_id),
-              brand: String(a.brand),
-              versionNumber: Number(a.version_number),
-              fromStatus: a.from_status ? String(a.from_status) : null,
-              toStatus: String(a.to_status),
-              actor: String(a.actor),
-              eventType: String(a.event_type),
-              reasonCode: a.reason_code ? String(a.reason_code) : null,
-              reasonText: a.reason_text ? String(a.reason_text) : null,
-              createdAt: String(a.created_at),
-            })),
-          ),
-        );
-    }
   }
 
-  function getOrBuildLatestDecision(caseId: string): { request: MarketingRequest; decision: DecisionVersionRecord } | null {
+  async function getOrBuildLatestDecision(
+    scope: DbContextScope,
+    caseId: string,
+  ): Promise<{ request: MarketingRequest; decision: DecisionVersionRecord } | null> {
     if (!dataset) return null;
-    const req =
-      dataset.sampleRequests.find((r) => r.caseId === caseId) ??
-      dataset.scoredRequests.find((r) => r.caseId === caseId);
+    const req = findRequestByCaseId(caseId);
     if (!req) return null;
 
-    const existingRow = db
-      .prepare('SELECT * FROM ws_decisions WHERE case_id = ? ORDER BY version_number DESC LIMIT 1')
-      .get(caseId) as Record<string, unknown> | undefined;
-
-    if (existingRow) {
-      return { request: req, decision: rowToDecision(existingRow) };
+    const existing = await repo.getLatestDecision(scope, caseId);
+    if (existing) {
+      return { request: req, decision: existing };
     }
 
-    const fresh = buildInitialDecisionForRequest(req, dataset);
+    const fresh = buildInitialDecisionForRequest(req, dataset, scope.tenantId);
     const brand = dataset.campaigns.find((c) => c.campaignId === req.campaignId)?.brand ?? req.clientId;
-    persistDecisionAndAudit(fresh, brand, {
-      fromStatus: 'generated',
-      toStatus: 'pending_review',
-      actor: 'MarketMind Planner',
-      eventType: 'recommendation_created',
-      reasonCode: null,
-      reasonText: fresh.summary,
+    await repo.createDecisionVersionAtomic(scope, {
+      decision: fresh,
+      audit: {
+        tenantId: scope.tenantId,
+        clientId: req.clientId,
+        decisionId: fresh.decisionId,
+        caseId: fresh.caseId,
+        campaignId: fresh.campaignId,
+        brand,
+        versionNumber: fresh.versionNumber,
+        fromStatus: 'generated',
+        toStatus: 'pending_review',
+        actor: 'MarketMind Planner',
+        actorRole: 'system',
+        eventType: 'recommendation_created',
+        reasonCode: null,
+        reasonText: fresh.summary,
+        createdAt: fresh.createdAt,
+      },
+      evidenceSnapshot: buildEvidenceSnapshotPayload(fresh, req),
     });
     return { request: req, decision: fresh };
-  }
-
-  const initialDecisionCache = new Map<string, DecisionVersionRecord>();
-  let lastEvaluatedAt: string | null = null;
-
-  function getLatestPersistedMap(): Map<string, DecisionVersionRecord> {
-    const latestRows = db
-      .prepare(
-        `SELECT d.* FROM ws_decisions d
-         JOIN (SELECT case_id, MAX(version_number) AS max_ver FROM ws_decisions GROUP BY case_id) m
-         ON d.case_id = m.case_id AND d.version_number = m.max_ver
-         ORDER BY d.case_id ASC`,
-      )
-      .all() as Array<Record<string, unknown>>;
-    return new Map(latestRows.map((r) => [String(r.case_id), rowToDecision(r)]));
   }
 
   function resolveDecisionForRequest(
     req: MarketingRequest,
     persistedMap: Map<string, DecisionVersionRecord>,
+    tenantId = 'mm_default',
   ): DecisionVersionRecord {
     const persisted = persistedMap.get(req.caseId);
     if (persisted) return persisted;
-    const cached = initialDecisionCache.get(req.caseId);
+    const cacheKey = `${tenantId}:${req.caseId}`;
+    const cached = initialDecisionCache.get(cacheKey);
     if (cached) return cached;
     if (!dataset) {
       throw new Error('Dataset not mounted');
     }
-    const built = buildInitialDecisionForRequest(req, dataset);
-    initialDecisionCache.set(req.caseId, built);
+    const built = buildInitialDecisionForRequest(req, dataset, tenantId);
+    initialDecisionCache.set(cacheKey, built);
     return built;
   }
 
   function deriveCampaignMetrics(
     persistedMap: Map<string, DecisionVersionRecord>,
     filterCampaignId?: string,
+    principal?: AuthPrincipal,
   ) {
     if (!dataset) return [];
     const allReqs = [...dataset.sampleRequests, ...dataset.scoredRequests];
     const scopeMap = new Map(dataset.scopes.map((s) => [s.scopeId, s]));
-    const targetCampaigns =
-      filterCampaignId && filterCampaignId !== 'all'
-        ? dataset.campaigns.filter((c) => c.campaignId === filterCampaignId)
-        : dataset.campaigns;
+    const targetCampaigns = dataset.campaigns.filter((c) => {
+      if (filterCampaignId && filterCampaignId !== 'all' && c.campaignId !== filterCampaignId) return false;
+      return principalAllowsCampaign(principal, c.campaignId, c.clientId);
+    });
 
     return targetCampaigns.map((c) => {
       const cReqs = allReqs.filter((r) => r.campaignId === c.campaignId);
@@ -855,7 +782,7 @@ export async function createWorkspaceRouter(
       let needsReviewCount = 0;
 
       const resolvedDecs = cReqs.map((r) => {
-        const dec = resolveDecisionForRequest(r, persistedMap);
+        const dec = resolveDecisionForRequest(r, persistedMap, principal?.tenantId ?? 'mm_default');
         requestedBudgetUsd += r.budgetUsd;
         recommendedAllocatedUsd += Math.max(0, r.budgetUsd - dec.unallocatedBudgetUsd);
         unallocatedBudgetUsd += dec.unallocatedBudgetUsd;
@@ -936,15 +863,20 @@ export async function createWorkspaceRouter(
     });
   }
 
-  function runRealEvaluation(scopeParam: string) {
+  async function runRealEvaluation(scopeParam: string, req?: AuthenticatedRequest) {
     if (!dataset) return null;
-    const targetReqs =
-      scopeParam === 'sample'
+    const safeScope = ALLOWED_SCOPES.has(scopeParam) ? scopeParam : 'scored';
+    const rawReqs =
+      safeScope === 'sample'
         ? dataset.sampleRequests
-        : scopeParam === 'all'
+        : safeScope === 'all'
           ? [...dataset.sampleRequests, ...dataset.scoredRequests]
           : dataset.scoredRequests;
-    const persistedMap = getLatestPersistedMap();
+    const targetReqs = rawReqs.filter((r) =>
+      principalAllowsCampaign(req?.principal, r.campaignId, r.clientId),
+    );
+    const dbScope = dbScopeFor(req);
+    const persistedMap = await repo.getLatestDecisionsMap(dbScope);
     const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
     const cfg = loadDefaultConfig();
 
@@ -957,17 +889,21 @@ export async function createWorkspaceRouter(
     let abstentionOpportunities = 0;
     let abstentionsAppropriate = 0;
 
-    const evaluatedCases = targetReqs.map((req) => {
-      const dec = resolveDecisionForRequest(req, persistedMap);
-      const val = validateAllocations(req, dec.allocations, dataset);
+    const evaluatedCases = targetReqs.map((mReq) => {
+      const dec = resolveDecisionForRequest(mReq, persistedMap, dbScope.tenantId);
+      const val = validateAllocations(mReq, dec.allocations, dataset);
       const failures: string[] = [];
 
-      const totalAlloc = dec.allocations.reduce((s, a) => s + a.allocationUsd, 0);
-      const reconciled = Math.abs(totalAlloc + dec.unallocatedBudgetUsd - req.budgetUsd) <= 0.02;
-      if (!reconciled) {
+      const recon = reconcileBudgetExact({
+        budgetUsd: mReq.budgetUsd,
+        allocationsUsd: dec.allocations.map((a) => a.allocationUsd),
+        unallocatedUsd: dec.unallocatedBudgetUsd,
+        maxToleranceMicroUsd: 200n,
+      });
+      if (!recon.reconciled) {
         budgetReconciliationErrors++;
         failures.push(
-          `Budget reconciliation mismatch: allocated ($${totalAlloc.toFixed(2)}) + unallocated ($${dec.unallocatedBudgetUsd.toFixed(2)}) != budget ($${req.budgetUsd.toFixed(2)})`,
+          `Budget reconciliation mismatch: allocated ($${recon.allocatedUsd.toFixed(2)}) + unallocated ($${recon.unallocatedUsd.toFixed(2)}) != budget ($${recon.budgetUsd.toFixed(2)})`,
         );
       }
 
@@ -982,9 +918,8 @@ export async function createWorkspaceRouter(
       else failures.push('No settled evidence references recorded');
 
       const hasUnsupportedAlloc =
-        totalAlloc > 0 &&
-        (dec.category === 'insufficient_evidence' ||
-          (!hasEvidence && dec.allocations.length > 0));
+        recon.allocatedUsd > 0 &&
+        (dec.category === 'insufficient_evidence' || (!hasEvidence && dec.allocations.length > 0));
       if (hasUnsupportedAlloc) {
         unsupportedRecommendations++;
         failures.push('Allocated spend despite insufficient settled evidence');
@@ -994,7 +929,7 @@ export async function createWorkspaceRouter(
         dec.category === 'insufficient_evidence' || dec.category === 'keep_budget_unallocated';
       if (isAbstentionNeeded) {
         abstentionOpportunities++;
-        if (totalAlloc === 0) abstentionsAppropriate++;
+        if (recon.allocatedUsd === 0) abstentionsAppropriate++;
         else failures.push('Failed to abstain with $0 allocation when evidence/limits required holding');
       }
 
@@ -1002,17 +937,17 @@ export async function createWorkspaceRouter(
       if (passed) passedCases++;
       else failedCases++;
 
-      const camp = campById.get(req.campaignId);
+      const camp = campById.get(mReq.campaignId);
       return {
-        caseId: req.caseId,
-        campaignId: req.campaignId,
-        brand: camp?.brand ?? req.clientId,
-        campaignTitle: camp?.title ?? req.campaignId,
+        caseId: mReq.caseId,
+        campaignId: mReq.campaignId,
+        brand: camp?.brand ?? mReq.clientId,
+        campaignTitle: camp?.title ?? mReq.campaignId,
         category: dec.category,
         status: dec.status,
-        asOf: req.asOf,
-        budgetUsd: req.budgetUsd,
-        allocatedUsd: Math.round(totalAlloc * 100) / 100,
+        asOf: mReq.asOf,
+        budgetUsd: mReq.budgetUsd,
+        allocatedUsd: recon.allocatedUsd,
         unallocatedUsd: dec.unallocatedBudgetUsd,
         evidenceCount: dec.evidenceRefs.length,
         passed,
@@ -1020,8 +955,7 @@ export async function createWorkspaceRouter(
       };
     });
 
-    // Read real token/cost telemetry from evaluation/usage_report.md if present
-    let usageStats: {
+    const usageStats: {
       provider: string;
       modelName: string;
       requestsProcessed: number;
@@ -1081,13 +1015,17 @@ export async function createWorkspaceRouter(
     };
   }
 
-  function buildOfficialOutputCsvAndValidate(scopeParam: string) {
+  async function buildOfficialOutputCsvAndValidate(scopeParam: string, req?: AuthenticatedRequest) {
     if (!dataset) return null;
-    const requests =
-      scopeParam === 'sample' ? dataset.sampleRequests : dataset.scoredRequests;
-    const persistedMap = getLatestPersistedMap();
+    const safeScope = scopeParam === 'sample' ? 'sample' : 'scored';
+    const rawRequests = safeScope === 'sample' ? dataset.sampleRequests : dataset.scoredRequests;
+    const requests = rawRequests.filter((r) =>
+      principalAllowsCampaign(req?.principal, r.campaignId, r.clientId),
+    );
+    const dbScope = dbScopeFor(req);
+    const persistedMap = await repo.getLatestDecisionsMap(dbScope);
 
-    // Load original scored CSV rows so existing challenge decision_metrics/creative_recs/comparisons stay 100% aligned
+    // Load original challenge CSV rows so unmodified v1 challenge metrics/recs/comparisons remain aligned
     const csvRowsByCase = new Map<string, Record<string, string>>();
     for (const candidatePath of [
       path.resolve(dataset.datasetDir, '../output.csv'),
@@ -1102,31 +1040,9 @@ export async function createWorkspaceRouter(
       }
     }
 
-    const headers = [
-      'case_id',
-      'allocations_json',
-      'unallocated_budget_usd',
-      'decision_metrics_json',
-      'creative_recommendations_json',
-      'comparisons_json',
-      'evidence_refs_json',
-      'rationale',
-    ];
-
-    const missingCaseIds: string[] = [];
-    const duplicateCaseIds: string[] = [];
-    const schemaErrors: string[] = [];
-    const budgetReconciliationErrors: string[] = [];
-    const constraintViolations: string[] = [];
-    const seenCases = new Set<string>();
-
-    const rows = requests.map((req) => {
-      if (seenCases.has(req.caseId)) duplicateCaseIds.push(req.caseId);
-      seenCases.add(req.caseId);
-
-      const dec = resolveDecisionForRequest(req, persistedMap);
-      const origCsv = csvRowsByCase.get(req.caseId);
-      const val = validateAllocations(req, dec.allocations, dataset);
+    const rows: OfficialOutputRow[] = requests.map((mReq) => {
+      const dec = resolveDecisionForRequest(mReq, persistedMap, dbScope.tenantId);
+      const origCsv = csvRowsByCase.get(mReq.caseId);
       const canReuseOrigCsv =
         dec.versionNumber === 1 &&
         Boolean(origCsv?.allocations_json) &&
@@ -1144,128 +1060,154 @@ export async function createWorkspaceRouter(
                   allocationUsd: Number(a.allocation_usd ?? 0),
                 }))
               : [];
-            return validateAllocations(req, mappedOrig, dataset).valid;
+            return validateAllocations(mReq, mappedOrig, dataset).valid;
           } catch {
             return false;
           }
         })();
 
-      const allocsFormatted = dec.allocations.map((a) => ({
-        ad_variant_id: a.adId,
-        scope: { scope_id: a.scopeId },
-        allocation_usd: a.allocationUsd,
-      }));
-      const allocsJson = canReuseOrigCsv
-        ? origCsv!.allocations_json
-        : JSON.stringify(allocsFormatted);
-      const decMetricsJson =
-        (canReuseOrigCsv ? origCsv?.decision_metrics_json : null) ||
-        JSON.stringify(dec.decisionMetrics ?? []);
-      const creativeJson =
-        (canReuseOrigCsv ? origCsv?.creative_recommendations_json : null) ||
-        JSON.stringify(dec.creativeRecommendations ?? []);
-      const compsJson =
-        (canReuseOrigCsv ? origCsv?.comparisons_json : null) ||
-        JSON.stringify(dec.comparisons ?? []);
-      const evJson =
-        (canReuseOrigCsv ? origCsv?.evidence_refs_json : null) ||
-        JSON.stringify(dec.evidenceRefs.map((e) => ({ source_id: e.sourceId, detail: e.detail })));
-
-      for (const [col, rawVal] of [
-        ['allocations_json', allocsJson],
-        ['decision_metrics_json', decMetricsJson],
-        ['creative_recommendations_json', creativeJson],
-        ['comparisons_json', compsJson],
-        ['evidence_refs_json', evJson],
-      ]) {
-        try {
-          const parsed = JSON.parse(rawVal);
-          if (!Array.isArray(parsed)) schemaErrors.push(`${req.caseId}: ${col} is not a JSON array`);
-        } catch {
-          schemaErrors.push(`${req.caseId}: ${col} invalid JSON`);
-        }
+      if (canReuseOrigCsv && origCsv) {
+        const base = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
+        return {
+          case_id: mReq.caseId,
+          allocations_json: origCsv.allocations_json,
+          unallocated_budget_usd: origCsv.unallocated_budget_usd,
+          decision_metrics_json: origCsv.decision_metrics_json || base.decision_metrics_json,
+          creative_recommendations_json:
+            origCsv.creative_recommendations_json || base.creative_recommendations_json,
+          comparisons_json: origCsv.comparisons_json || base.comparisons_json,
+          evidence_refs_json: origCsv.evidence_refs_json || base.evidence_refs_json,
+          rationale: dec.rationale || origCsv.rationale || base.rationale,
+        };
       }
 
-      const sumAlloc = dec.allocations.reduce((s, a) => s + a.allocationUsd, 0);
-      if (Math.abs(sumAlloc + dec.unallocatedBudgetUsd - req.budgetUsd) > 0.02) {
-        budgetReconciliationErrors.push(
-          `${req.caseId}: allocated ${sumAlloc} + unallocated ${dec.unallocatedBudgetUsd} != ${req.budgetUsd}`,
-        );
-      }
-
-      if (!val.valid) {
-        constraintViolations.push(`${req.caseId}: constraint check failed`);
-      }
-
-      return {
-        case_id: req.caseId,
-        allocations_json: allocsJson,
-        unallocated_budget_usd: canReuseOrigCsv
-          ? origCsv!.unallocated_budget_usd
-          : String(dec.unallocatedBudgetUsd),
-        decision_metrics_json: decMetricsJson,
-        creative_recommendations_json: creativeJson,
-        comparisons_json: compsJson,
-        evidence_refs_json: evJson,
-        rationale: dec.rationale,
-      };
+      return buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
     });
 
-    for (const req of requests) {
-      if (!seenCases.has(req.caseId)) missingCaseIds.push(req.caseId);
-    }
-
-    const csvContent = serializeCsv(headers, rows);
-    const valid =
-      missingCaseIds.length === 0 &&
-      duplicateCaseIds.length === 0 &&
-      schemaErrors.length === 0 &&
-      budgetReconciliationErrors.length === 0 &&
-      constraintViolations.length === 0;
+    const csvContent = serializeOfficialOutputCsv(rows);
+    const officialValidation = validateOfficialOutputCsvString(csvContent, {
+      expectedRequests: requests,
+      dataset,
+      enforceExactOrder: true,
+    });
 
     return {
       validation: {
-        valid,
-        scope: scopeParam,
-        rowCount: rows.length,
-        expectedRowCount: requests.length,
-        schemaColumns: headers,
-        missingCaseIds,
-        duplicateCaseIds,
-        schemaErrors,
-        budgetReconciliationErrors,
-        constraintViolations,
+        valid: officialValidation.valid,
+        scope: safeScope,
+        schemaVersion: officialValidation.schemaVersion,
+        rowCount: officialValidation.rowCount,
+        expectedRowCount: officialValidation.expectedRowCount,
+        schemaColumns: [...OFFICIAL_HACKERRANK_OUTPUT_HEADERS],
+        exactHeaderMatch: officialValidation.exactHeaderMatch,
+        orderMatchesInput: officialValidation.orderMatchesInput,
+        missingCaseIds: officialValidation.missingCaseIds,
+        duplicateCaseIds: officialValidation.duplicateCaseIds,
+        schemaErrors: officialValidation.schemaErrors,
+        numericErrors: officialValidation.numericErrors,
+        budgetReconciliationErrors: officialValidation.budgetReconciliationErrors,
+        constraintViolations: officialValidation.constraintViolations,
+        formulaInjectionViolations: officialValidation.formulaInjectionViolations,
+        sha256: officialValidation.sha256,
       },
       csvContent,
       previewRows: rows.slice(0, 6),
     };
   }
 
+  // --- HEALTH & AUTH ROUTES ---
+
   router.get('/health', async (_req: Request, res: Response) => {
     const cfg = loadDefaultConfig();
-    const persistedCountRow = db
-      .prepare('SELECT COUNT(*) as cnt FROM ws_decisions')
-      .get() as { cnt: number };
-    const supabase = await supabaseBridge.ping();
-    res.json({
-      status: dataset ? 'ok' : 'degraded',
+    const dbHealth = await repo.getHealth();
+    res.status(dbHealth.healthy ? 200 : 503).json({
+      status: dataset && dbHealth.healthy ? 'ok' : 'degraded',
       service: 'MarketMind Workspace API',
       engineVersion: cfg.engineVersion,
       modelVersion: cfg.modelVersion,
       datasetMounted: Boolean(dataset),
       totalCampaigns: dataset?.campaigns.length ?? 0,
       totalRequests: dataset ? dataset.sampleRequests.length + dataset.scoredRequests.length : 0,
-      persistedDecisionsCount: persistedCountRow.cnt,
-      sqliteReady: true,
-      supabase,
+      persistedDecisionsCount: dbHealth.counts?.decisions ?? 0,
+      databaseMode: dbHealth.mode,
+      databaseHealthy: dbHealth.healthy,
+      sqliteReady: dbHealth.mode === 'sqlite' ? dbHealth.healthy : false,
+      postgresReady: dbHealth.mode === 'postgres' ? dbHealth.healthy : false,
+      environment: redactEnvConfigForDiagnostics(envConfig),
       serverTime: new Date().toISOString(),
     });
   });
 
-  // Safe static serving for creative images & videos (Express 4 & 5 compatible)
+  router.get('/database/health', async (_req: Request, res: Response) => {
+    const dbHealth = await repo.getHealth();
+    res.status(dbHealth.healthy ? 200 : 503).json({
+      ...dbHealth,
+      environment: redactEnvConfigForDiagnostics(envConfig),
+    });
+  });
+
+  router.post('/auth/session', authLimiter, async (req: AuthenticatedRequest, res: Response) => {
+    const checked = validateObjectBody(req.body, ['email', 'password']);
+    if (!checked.ok) {
+      res.status(400).json({ error: checked.error });
+      return;
+    }
+    const email = typeof checked.data.email === 'string' ? checked.data.email.trim() : '';
+    const password = typeof checked.data.password === 'string' ? checked.data.password : '';
+    if (!email || !password) {
+      res.status(400).json({ error: 'email and password are required.' });
+      return;
+    }
+
+    const principal = authService.verifyAdminCredentials(email, password);
+    if (!principal) {
+      await logSecurityEvent(req, {
+        action: 'auth_login_failed',
+        resourceType: 'session',
+        resourceId: email.slice(0, 64),
+        statusCode: 401,
+      });
+      res.status(401).json({ error: 'Invalid credentials.' });
+      return;
+    }
+
+    const token = authService.issueToken(
+      {
+        sub: principal.actorId,
+        email: principal.email ?? undefined,
+        role: principal.role,
+        tenant_id: principal.tenantId,
+        allowed_clients: principal.allowedClients,
+        allowed_campaigns: principal.allowedCampaigns,
+      },
+      3600,
+    );
+
+    req.principal = principal;
+    await logSecurityEvent(req, {
+      action: 'auth_login_succeeded',
+      resourceType: 'session',
+      resourceId: principal.actorId,
+      statusCode: 200,
+    });
+
+    res.status(200).json({
+      tokenType: 'Bearer',
+      accessToken: token,
+      expiresIn: 3600,
+      principal: {
+        actorId: principal.actorId,
+        email: principal.email,
+        role: principal.role,
+        tenantId: principal.tenantId,
+      },
+    });
+  });
+
+  // Safe static serving for creative images & videos
   if (dataset) {
     const mediaRoot = path.join(dataset.datasetDir, 'media');
-    router.use('/media', (req: Request, res: Response, next) => {
+    router.use('/media', authMw.requireReadAuthIfStrict, (req: Request, res: Response, next: NextFunction) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         next();
         return;
@@ -1290,1174 +1232,2083 @@ export async function createWorkspaceRouter(
     });
   }
 
-  router.get('/overview', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Campaign dataset directory not mounted' });
-      return;
-    }
-    const clientCampaignFilter =
-      typeof req.query.campaignId === 'string' && req.query.campaignId !== 'all'
-        ? req.query.campaignId
-        : null;
-    const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
-    const persistedMap = getLatestPersistedMap();
-    const allReqs = [...dataset.sampleRequests, ...dataset.scoredRequests].filter(
-      (r) => !clientCampaignFilter || r.campaignId === clientCampaignFilter,
-    );
+  // --- READ WORKSPACE ROUTES ---
 
-    const matchingCampaigns = clientCampaignFilter
-      ? dataset.campaigns.filter((c) => c.campaignId === clientCampaignFilter)
-      : dataset.campaigns;
+  router.get('/overview', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!dataset) {
+        res.status(503).json({ error: 'Campaign dataset directory not mounted' });
+        return;
+      }
+      const clientCampaignFilter =
+        typeof req.query.campaignId === 'string' && req.query.campaignId !== 'all'
+          ? req.query.campaignId.trim()
+          : null;
 
-    const totalCampaignBudgetUsd = matchingCampaigns.reduce(
-      (sum, c) => sum + (c.totalBudgetUsd ?? 0),
-      0,
-    );
-    let activeBudgetUsd = 0;
-    let allocatedUsd = 0;
-    let unallocatedUsd = 0;
-    let pendingCount = 0;
-    let approvedCount = 0;
-    let rejectedCount = 0;
-    const warnings: Array<Record<string, unknown>> = [];
-    const pendingItems: Array<Record<string, unknown>> = [];
-
-    for (const mReq of allReqs) {
-      const d = resolveDecisionForRequest(mReq, persistedMap);
-      const budget = mReq.budgetUsd;
-      activeBudgetUsd += budget;
-      allocatedUsd += Math.max(0, budget - d.unallocatedBudgetUsd);
-      unallocatedUsd += d.unallocatedBudgetUsd;
-      if (d.status === 'pending_review' || d.status === 'generated') pendingCount++;
-      if (['approved', 'implemented', 'outcome_recorded', 'evaluated'].includes(d.status)) approvedCount++;
-      if (d.status === 'rejected') rejectedCount++;
-
-      const camp = campById.get(d.campaignId);
-      const failedChecks = d.checks.filter((c) => c.passed === false);
-      const pendingChecks = d.checks.filter((c) => c.status === 'pending');
-
-      if (pendingItems.length < 8 && (d.status === 'pending_review' || d.status === 'generated')) {
-        pendingItems.push({
-          caseId: d.caseId,
-          campaignId: d.campaignId,
-          brand: camp?.brand ?? d.campaignId,
-          category: d.category,
-          status: d.status,
-          summary: d.summary,
-          budgetUsd: budget,
-          allocatedUsd: Math.max(0, budget - d.unallocatedBudgetUsd),
-          unallocatedBudgetUsd: d.unallocatedBudgetUsd,
-          asOfDate: mReq.asOf,
-          decisionDeadline: mReq.decisionDeadline,
-          hasWarnings: failedChecks.length > 0 || pendingChecks.length > 0,
-        });
+      if (clientCampaignFilter && !SAFE_ID_REGEX.test(clientCampaignFilter)) {
+        res.status(400).json({ error: 'Invalid campaignId query parameter.' });
+        return;
+      }
+      if (clientCampaignFilter && !principalAllowsCampaign(req.principal, clientCampaignFilter)) {
+        res.status(403).json({ error: 'Forbidden: client scope does not permit access to this campaign.' });
+        return;
       }
 
-      if (
-        warnings.length < 8 &&
-        (failedChecks.length > 0 || pendingChecks.length > 0 || d.unallocatedBudgetUsd > 0)
-      ) {
-        warnings.push({
-          caseId: d.caseId,
-          campaignId: d.campaignId,
-          brand: camp?.brand ?? d.campaignId,
-          kind:
-            failedChecks.length > 0
-              ? 'constraint_guardrail'
-              : pendingChecks.length > 0
-                ? 'pending_evidence'
-                : 'unallocated_reserve',
-          message:
-            failedChecks[0]?.detail ??
-            pendingChecks[0]?.detail ??
-            `${camp?.brand ?? d.campaignId}: $${d.unallocatedBudgetUsd.toFixed(0)} kept unallocated under ${mReq.secondaryMetric}`,
-          unallocatedBudgetUsd: d.unallocatedBudgetUsd,
-        });
+      const dbScope = dbScopeFor(req);
+      const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
+      const persistedMap = await repo.getLatestDecisionsMap(dbScope);
+      const allReqs = [...dataset.sampleRequests, ...dataset.scoredRequests].filter((r) => {
+        if (clientCampaignFilter && r.campaignId !== clientCampaignFilter) return false;
+        return principalAllowsCampaign(req.principal, r.campaignId, r.clientId);
+      });
+
+      const matchingCampaigns = dataset.campaigns.filter((c) => {
+        if (clientCampaignFilter && c.campaignId !== clientCampaignFilter) return false;
+        return principalAllowsCampaign(req.principal, c.campaignId, c.clientId);
+      });
+
+      const totalCampaignBudgetUsd = matchingCampaigns.reduce(
+        (sum, c) => sum + (c.totalBudgetUsd ?? 0),
+        0,
+      );
+      let activeBudgetUsd = 0;
+      let allocatedUsd = 0;
+      let unallocatedUsd = 0;
+      let pendingCount = 0;
+      let approvedCount = 0;
+      let rejectedCount = 0;
+      const warnings: Array<Record<string, unknown>> = [];
+      const pendingItems: Array<Record<string, unknown>> = [];
+
+      for (const mReq of allReqs) {
+        const d = resolveDecisionForRequest(mReq, persistedMap, dbScope.tenantId);
+        const budget = mReq.budgetUsd;
+        activeBudgetUsd += budget;
+        allocatedUsd += Math.max(0, budget - d.unallocatedBudgetUsd);
+        unallocatedUsd += d.unallocatedBudgetUsd;
+        if (d.status === 'pending_review' || d.status === 'generated') pendingCount++;
+        if (['approved', 'implemented', 'outcome_recorded', 'evaluated'].includes(d.status)) approvedCount++;
+        if (d.status === 'rejected') rejectedCount++;
+
+        const camp = campById.get(d.campaignId);
+        const failedChecks = d.checks.filter((c) => c.passed === false);
+        const pendingChecks = d.checks.filter((c) => c.status === 'pending');
+
+        if (pendingItems.length < 8 && (d.status === 'pending_review' || d.status === 'generated')) {
+          pendingItems.push({
+            caseId: d.caseId,
+            campaignId: d.campaignId,
+            brand: camp?.brand ?? d.campaignId,
+            category: d.category,
+            status: d.status,
+            summary: d.summary,
+            budgetUsd: budget,
+            allocatedUsd: Math.max(0, budget - d.unallocatedBudgetUsd),
+            unallocatedBudgetUsd: d.unallocatedBudgetUsd,
+            asOfDate: mReq.asOf,
+            decisionDeadline: mReq.decisionDeadline,
+            hasWarnings: failedChecks.length > 0 || pendingChecks.length > 0,
+          });
+        }
+
+        if (
+          warnings.length < 8 &&
+          (failedChecks.length > 0 || pendingChecks.length > 0 || d.unallocatedBudgetUsd > 0)
+        ) {
+          warnings.push({
+            caseId: d.caseId,
+            campaignId: d.campaignId,
+            brand: camp?.brand ?? d.campaignId,
+            kind:
+              failedChecks.length > 0
+                ? 'constraint_guardrail'
+                : pendingChecks.length > 0
+                  ? 'pending_evidence'
+                  : 'unallocated_reserve',
+            message:
+              failedChecks[0]?.detail ??
+              pendingChecks[0]?.detail ??
+              `${camp?.brand ?? d.campaignId}: $${d.unallocatedBudgetUsd.toFixed(0)} kept unallocated under ${mReq.secondaryMetric}`,
+            unallocatedBudgetUsd: d.unallocatedBudgetUsd,
+          });
+        }
       }
-    }
 
-    const recentAudit = db
-      .prepare('SELECT * FROM ws_audit ORDER BY created_at DESC, rowid DESC LIMIT 20')
-      .all() as Array<Record<string, unknown>>;
-    const filteredAudit = clientCampaignFilter
-      ? recentAudit.filter((a) => String(a.campaign_id) === clientCampaignFilter)
-      : recentAudit;
+      const recentAudit = await repo.listRecentAudit(dbScope, 30);
+      const filteredAudit = recentAudit.filter((a) => {
+        if (clientCampaignFilter && a.campaignId !== clientCampaignFilter) return false;
+        return principalAllowsCampaign(req.principal, a.campaignId, a.clientId);
+      });
 
-    const allCampaignHealth = deriveCampaignMetrics(
-      persistedMap,
-      clientCampaignFilter ?? 'all',
-    );
-    const campaignsNeedingAttention = allCampaignHealth.filter(
-      (c) => c.performanceStatus === 'Reduce' || c.performanceStatus === 'Insufficient Data' || c.needsReviewCount > 0,
-    ).length;
+      const allCampaignHealth = deriveCampaignMetrics(
+        persistedMap,
+        clientCampaignFilter ?? 'all',
+        req.principal,
+      );
+      const campaignsNeedingAttention = allCampaignHealth.filter(
+        (c) => c.performanceStatus === 'Reduce' || c.performanceStatus === 'Insufficient Data' || c.needsReviewCount > 0,
+      ).length;
 
-    const campaignHealth = allCampaignHealth.slice(0, 12).map((c) => ({
-      campaignId: c.campaignId,
-      brand: c.brand,
-      title: c.title,
-      totalBudgetUsd: c.totalBudgetUsd ?? 0,
-      actualSpendUsd: c.actualSpendUsd,
-      requestCount: c.requestCount,
-      creativeCount: c.campaignAdsCount,
-      primaryObjective: c.primaryObjective,
-      secondaryRule: c.secondaryConstraint,
-      performanceStatus: c.performanceStatus,
-      healthStatus:
-        c.performanceStatus === 'Reduce' || c.performanceStatus === 'Insufficient Data' || c.needsReviewCount > 0
-          ? 'needs_review'
-          : 'healthy',
-    }));
-
-    const dates = allReqs.map((r) => r.asOf).sort();
-    const deadlines = allReqs.map((r) => r.decisionDeadline).sort();
-
-    // Featured showcase data for landing page storytelling (real campaign & A/B case)
-    const featuredShowcase = dataset.workedPlans.get('case_01') ?? null;
-
-    res.json({
-      reportingPeriod: {
-        earliestAsOf: dates[0] ?? 'N/A',
-        latestDeadline: deadlines[deadlines.length - 1] ?? 'N/A',
-        distinctCutoffDates: new Set(dates).size,
-      },
-      clients: dataset.campaigns.map((c) => ({
+      const campaignHealth = allCampaignHealth.slice(0, 12).map((c) => ({
         campaignId: c.campaignId,
         brand: c.brand,
         title: c.title,
-      })),
-      metrics: {
-        totalCampaigns: matchingCampaigns.length,
-        totalCampaignBudgetUsd: Math.round(totalCampaignBudgetUsd * 100) / 100,
-        activeReviewBudgetUsd: Math.round(activeBudgetUsd * 100) / 100,
-        recommendedAllocatedUsd: Math.round(allocatedUsd * 100) / 100,
-        unallocatedBudgetUsd: Math.round(unallocatedUsd * 100) / 100,
-        campaignsNeedingAttention,
-        pendingDecisions: pendingCount,
-        approvedDecisions: approvedCount,
-        rejectedDecisions: rejectedCount,
-        totalRequests: allReqs.length,
-        warningCount: warnings.length,
-      },
-      pendingDecisions: pendingItems,
-      warnings,
-      campaignHealth,
-      recentActivity: filteredAudit.slice(0, 8).map((r) => ({
-        auditId: r.audit_id,
-        caseId: r.case_id,
-        campaignId: r.campaign_id,
-        brand: r.brand,
-        fromStatus: r.from_status,
-        toStatus: r.to_status,
-        eventType: r.event_type,
-        notes: r.reason_text ?? r.reason_code,
-        createdAt: r.created_at,
-      })),
-      featuredShowcase,
-    });
-  });
-
-  router.get('/campaigns', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    const filterCid = typeof req.query.campaignId === 'string' ? req.query.campaignId : 'all';
-    const persistedMap = getLatestPersistedMap();
-    const items = deriveCampaignMetrics(persistedMap, filterCid);
-    res.json({ campaigns: items });
-  });
-
-  router.get('/budget-intelligence', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    const clientFilter =
-      typeof req.query.campaignId === 'string' && req.query.campaignId !== 'all'
-        ? req.query.campaignId
-        : 'all';
-    const persistedMap = getLatestPersistedMap();
-    const targetReqs = [...dataset.sampleRequests, ...dataset.scoredRequests].filter(
-      (r) => clientFilter === 'all' || r.campaignId === clientFilter,
-    );
-
-    let totalRequestedUsd = 0;
-    let recommendedSpendUsd = 0;
-    let unallocatedReserveUsd = 0;
-    let constrainedOrUnsupportedUsd = 0;
-    let capLimitedReserveUsd = 0;
-
-    const byObjectiveMap = new Map<
-      string,
-      { objective: string; requestCount: number; requestedUsd: number; allocatedUsd: number; unallocatedUsd: number }
-    >();
-    const byAsOfMap = new Map<
-      string,
-      { asOfDate: string; requestedUsd: number; allocatedUsd: number; unallocatedUsd: number; caseCount: number }
-    >();
-
-    for (const mReq of targetReqs) {
-      const dec = resolveDecisionForRequest(mReq, persistedMap);
-      const allocated = Math.max(0, mReq.budgetUsd - dec.unallocatedBudgetUsd);
-      totalRequestedUsd += mReq.budgetUsd;
-      recommendedSpendUsd += allocated;
-      unallocatedReserveUsd += dec.unallocatedBudgetUsd;
-
-      const hasConstraintIssue =
-        dec.checks.some((ck) => ck.passed === false || ck.status === 'pending') ||
-        dec.category === 'insufficient_evidence' ||
-        dec.category === 'keep_budget_unallocated';
-      if (hasConstraintIssue) constrainedOrUnsupportedUsd += dec.unallocatedBudgetUsd;
-      else capLimitedReserveUsd += dec.unallocatedBudgetUsd;
-
-      const objEntry = byObjectiveMap.get(mReq.objective) ?? {
-        objective: mReq.objective,
-        requestCount: 0,
-        requestedUsd: 0,
-        allocatedUsd: 0,
-        unallocatedUsd: 0,
-      };
-      objEntry.requestCount += 1;
-      objEntry.requestedUsd += mReq.budgetUsd;
-      objEntry.allocatedUsd += allocated;
-      objEntry.unallocatedUsd += dec.unallocatedBudgetUsd;
-      byObjectiveMap.set(mReq.objective, objEntry);
-
-      const trendEntry = byAsOfMap.get(mReq.asOf) ?? {
-        asOfDate: mReq.asOf,
-        requestedUsd: 0,
-        allocatedUsd: 0,
-        unallocatedUsd: 0,
-        caseCount: 0,
-      };
-      trendEntry.requestedUsd += mReq.budgetUsd;
-      trendEntry.allocatedUsd += allocated;
-      trendEntry.unallocatedUsd += dec.unallocatedBudgetUsd;
-      trendEntry.caseCount += 1;
-      byAsOfMap.set(mReq.asOf, trendEntry);
-    }
-
-    const budgetTrend = Array.from(byAsOfMap.values())
-      .sort((a, b) => a.asOfDate.localeCompare(b.asOfDate))
-      .map((t) => ({
-        ...t,
-        requestedUsd: Math.round(t.requestedUsd * 100) / 100,
-        allocatedUsd: Math.round(t.allocatedUsd * 100) / 100,
-        unallocatedUsd: Math.round(t.unallocatedUsd * 100) / 100,
+        totalBudgetUsd: c.totalBudgetUsd ?? 0,
+        actualSpendUsd: c.actualSpendUsd,
+        requestCount: c.requestCount,
+        creativeCount: c.campaignAdsCount,
+        primaryObjective: c.primaryObjective,
+        secondaryRule: c.secondaryConstraint,
+        performanceStatus: c.performanceStatus,
+        healthStatus:
+          c.performanceStatus === 'Reduce' || c.performanceStatus === 'Insufficient Data' || c.needsReviewCount > 0
+            ? 'needs_review'
+            : 'healthy',
       }));
 
-    const campaignRanking = deriveCampaignMetrics(persistedMap, clientFilter);
+      const dates = allReqs.map((r) => r.asOf).sort();
+      const deadlines = allReqs.map((r) => r.decisionDeadline).sort();
+      const featuredShowcase =
+        !req.principal || principalAllowsCampaign(req.principal, 'campaign_01')
+          ? dataset.workedPlans.get('case_01') ?? null
+          : null;
 
-    res.json({
-      requestedVsAllocated: {
-        totalRequestedUsd: Math.round(totalRequestedUsd * 100) / 100,
-        recommendedSpendUsd: Math.round(recommendedSpendUsd * 100) / 100,
-        unallocatedReserveUsd: Math.round(unallocatedReserveUsd * 100) / 100,
-        constrainedOrUnsupportedUsd: Math.round(constrainedOrUnsupportedUsd * 100) / 100,
-        capLimitedReserveUsd: Math.round(capLimitedReserveUsd * 100) / 100,
-      },
-      byObjective: Array.from(byObjectiveMap.values()).map((o) => ({
-        ...o,
-        requestedUsd: Math.round(o.requestedUsd * 100) / 100,
-        allocatedUsd: Math.round(o.allocatedUsd * 100) / 100,
-        unallocatedUsd: Math.round(o.unallocatedUsd * 100) / 100,
-      })),
-      hasValidTrend: budgetTrend.length >= 2,
-      budgetTrend,
-      campaignRanking,
-    });
+      res.json({
+        reportingPeriod: {
+          earliestAsOf: dates[0] ?? 'N/A',
+          latestDeadline: deadlines[deadlines.length - 1] ?? 'N/A',
+          distinctCutoffDates: new Set(dates).size,
+        },
+        clients: dataset.campaigns
+          .filter((c) => principalAllowsCampaign(req.principal, c.campaignId, c.clientId))
+          .map((c) => ({
+            campaignId: c.campaignId,
+            brand: c.brand,
+            title: c.title,
+          })),
+        metrics: {
+          totalCampaigns: matchingCampaigns.length,
+          totalCampaignBudgetUsd: Math.round(totalCampaignBudgetUsd * 100) / 100,
+          activeReviewBudgetUsd: Math.round(activeBudgetUsd * 100) / 100,
+          recommendedAllocatedUsd: Math.round(allocatedUsd * 100) / 100,
+          unallocatedBudgetUsd: Math.round(unallocatedUsd * 100) / 100,
+          campaignsNeedingAttention,
+          pendingDecisions: pendingCount,
+          approvedDecisions: approvedCount,
+          rejectedDecisions: rejectedCount,
+          totalRequests: allReqs.length,
+          warningCount: warnings.length,
+        },
+        pendingDecisions: pendingItems,
+        warnings,
+        campaignHealth,
+        recentActivity: filteredAudit.slice(0, 8).map((r) => ({
+          auditId: r.auditId,
+          caseId: r.caseId,
+          campaignId: r.campaignId,
+          brand: r.brand,
+          fromStatus: r.fromStatus,
+          toStatus: r.toStatus,
+          eventType: r.eventType,
+          notes: r.reasonText ?? r.reasonCode,
+          createdAt: r.createdAt,
+        })),
+        featuredShowcase,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to load workspace overview') });
+    }
   });
 
-  router.get('/evaluation', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    const scopeParam = typeof req.query.scope === 'string' ? req.query.scope : 'scored';
-    const verdictFilter = typeof req.query.verdict === 'string' ? req.query.verdict : 'all';
-    const report = runRealEvaluation(scopeParam);
-    if (!report) {
-      res.status(503).json({ error: 'Evaluation unavailable' });
-      return;
-    }
-    const filteredCases = report.cases.filter((c) => {
-      if (verdictFilter === 'passed') return c.passed;
-      if (verdictFilter === 'failed') return !c.passed;
-      return true;
-    });
-    res.json({
-      ...report,
-      cases: filteredCases,
-    });
-  });
-
-  router.post('/evaluation/run', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { scope?: string };
-    const scopeParam = body.scope ?? 'scored';
-    const report = runRealEvaluation(scopeParam);
-    res.json(report);
-  });
-
-  router.get('/export/validate', (req: Request, res: Response) => {
-    const scopeParam = typeof req.query.scope === 'string' ? req.query.scope : 'scored';
-    const built = buildOfficialOutputCsvAndValidate(scopeParam);
-    if (!built) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    res.json({
-      validation: built.validation,
-      previewRows: built.previewRows,
-    });
-  });
-
-  router.get('/export/download', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    const kind = typeof req.query.kind === 'string' ? req.query.kind : 'results_csv';
-    const scopeParam = typeof req.query.scope === 'string' ? req.query.scope : 'scored';
-
-    if (kind === 'results_csv') {
-      const built = buildOfficialOutputCsvAndValidate(scopeParam);
-      if (!built) {
-        res.status(503).json({ error: 'Export unavailable' });
+  router.get('/campaigns', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!dataset) {
+        res.status(503).json({ error: 'Dataset not mounted' });
         return;
       }
-      if (!built.validation.valid) {
-        res.status(422).json({
-          error: 'Export validation failed. Resolve flagged cases before exporting.',
-          validation: built.validation,
-        });
+      const filterCid = typeof req.query.campaignId === 'string' ? req.query.campaignId.trim() : 'all';
+      if (filterCid !== 'all' && !SAFE_ID_REGEX.test(filterCid)) {
+        res.status(400).json({ error: 'Invalid campaignId query parameter.' });
         return;
       }
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="marketmind_${scopeParam}_output.csv"`);
-      res.send(built.csvContent);
-      return;
+      if (filterCid !== 'all' && !principalAllowsCampaign(req.principal, filterCid)) {
+        res.status(403).json({ error: 'Forbidden: client scope does not permit access to this campaign.' });
+        return;
+      }
+      const persistedMap = await repo.getLatestDecisionsMap(dbScopeFor(req));
+      const items = deriveCampaignMetrics(persistedMap, filterCid, req.principal);
+      res.json({ campaigns: items });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to load campaigns') });
     }
+  });
 
-    if (kind === 'evaluation_report') {
-      const report = runRealEvaluation(scopeParam);
+  router.get('/budget-intelligence', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!dataset) {
+        res.status(503).json({ error: 'Dataset not mounted' });
+        return;
+      }
+      const clientFilter =
+        typeof req.query.campaignId === 'string' && req.query.campaignId !== 'all'
+          ? req.query.campaignId.trim()
+          : 'all';
+      if (clientFilter !== 'all' && !SAFE_ID_REGEX.test(clientFilter)) {
+        res.status(400).json({ error: 'Invalid campaignId query parameter.' });
+        return;
+      }
+      if (clientFilter !== 'all' && !principalAllowsCampaign(req.principal, clientFilter)) {
+        res.status(403).json({ error: 'Forbidden: client scope does not permit access to this campaign.' });
+        return;
+      }
+
+      const dbScope = dbScopeFor(req);
+      const persistedMap = await repo.getLatestDecisionsMap(dbScope);
+      const targetReqs = [...dataset.sampleRequests, ...dataset.scoredRequests].filter((r) => {
+        if (clientFilter !== 'all' && r.campaignId !== clientFilter) return false;
+        return principalAllowsCampaign(req.principal, r.campaignId, r.clientId);
+      });
+
+      let totalRequestedUsd = 0;
+      let recommendedSpendUsd = 0;
+      let unallocatedReserveUsd = 0;
+      let constrainedOrUnsupportedUsd = 0;
+      let capLimitedReserveUsd = 0;
+
+      const byObjectiveMap = new Map<
+        string,
+        { objective: string; requestCount: number; requestedUsd: number; allocatedUsd: number; unallocatedUsd: number }
+      >();
+      const byAsOfMap = new Map<
+        string,
+        { asOfDate: string; requestedUsd: number; allocatedUsd: number; unallocatedUsd: number; caseCount: number }
+      >();
+
+      for (const mReq of targetReqs) {
+        const dec = resolveDecisionForRequest(mReq, persistedMap, dbScope.tenantId);
+        const allocated = Math.max(0, mReq.budgetUsd - dec.unallocatedBudgetUsd);
+        totalRequestedUsd += mReq.budgetUsd;
+        recommendedSpendUsd += allocated;
+        unallocatedReserveUsd += dec.unallocatedBudgetUsd;
+
+        const hasConstraintIssue =
+          dec.checks.some((ck) => ck.passed === false || ck.status === 'pending') ||
+          dec.category === 'insufficient_evidence' ||
+          dec.category === 'keep_budget_unallocated';
+        if (hasConstraintIssue) constrainedOrUnsupportedUsd += dec.unallocatedBudgetUsd;
+        else capLimitedReserveUsd += dec.unallocatedBudgetUsd;
+
+        const objEntry = byObjectiveMap.get(mReq.objective) ?? {
+          objective: mReq.objective,
+          requestCount: 0,
+          requestedUsd: 0,
+          allocatedUsd: 0,
+          unallocatedUsd: 0,
+        };
+        objEntry.requestCount += 1;
+        objEntry.requestedUsd += mReq.budgetUsd;
+        objEntry.allocatedUsd += allocated;
+        objEntry.unallocatedUsd += dec.unallocatedBudgetUsd;
+        byObjectiveMap.set(mReq.objective, objEntry);
+
+        const trendEntry = byAsOfMap.get(mReq.asOf) ?? {
+          asOfDate: mReq.asOf,
+          requestedUsd: 0,
+          allocatedUsd: 0,
+          unallocatedUsd: 0,
+          caseCount: 0,
+        };
+        trendEntry.requestedUsd += mReq.budgetUsd;
+        trendEntry.allocatedUsd += allocated;
+        trendEntry.unallocatedUsd += dec.unallocatedBudgetUsd;
+        trendEntry.caseCount += 1;
+        byAsOfMap.set(mReq.asOf, trendEntry);
+      }
+
+      const budgetTrend = Array.from(byAsOfMap.values())
+        .sort((a, b) => a.asOfDate.localeCompare(b.asOfDate))
+        .map((t) => ({
+          ...t,
+          requestedUsd: Math.round(t.requestedUsd * 100) / 100,
+          allocatedUsd: Math.round(t.allocatedUsd * 100) / 100,
+          unallocatedUsd: Math.round(t.unallocatedUsd * 100) / 100,
+        }));
+
+      const campaignRanking = deriveCampaignMetrics(persistedMap, clientFilter, req.principal);
+
+      res.json({
+        requestedVsAllocated: {
+          totalRequestedUsd: Math.round(totalRequestedUsd * 100) / 100,
+          recommendedSpendUsd: Math.round(recommendedSpendUsd * 100) / 100,
+          unallocatedReserveUsd: Math.round(unallocatedReserveUsd * 100) / 100,
+          constrainedOrUnsupportedUsd: Math.round(constrainedOrUnsupportedUsd * 100) / 100,
+          capLimitedReserveUsd: Math.round(capLimitedReserveUsd * 100) / 100,
+        },
+        byObjective: Array.from(byObjectiveMap.values()).map((o) => ({
+          ...o,
+          requestedUsd: Math.round(o.requestedUsd * 100) / 100,
+          allocatedUsd: Math.round(o.allocatedUsd * 100) / 100,
+          unallocatedUsd: Math.round(o.unallocatedUsd * 100) / 100,
+        })),
+        hasValidTrend: budgetTrend.length >= 2,
+        budgetTrend,
+        campaignRanking,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to compute budget intelligence') });
+    }
+  });
+
+  router.get('/evaluation', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!dataset) {
+        res.status(503).json({ error: 'Dataset not mounted' });
+        return;
+      }
+      const scopeParam = typeof req.query.scope === 'string' ? req.query.scope : 'scored';
+      const verdictFilter = typeof req.query.verdict === 'string' ? req.query.verdict : 'all';
+      const report = await runRealEvaluation(scopeParam, req);
       if (!report) {
         res.status(503).json({ error: 'Evaluation unavailable' });
         return;
       }
-      const mdLines = [
-        `# MarketMind Independent Evaluation Report (${scopeParam})`,
-        ``,
-        `- **Evaluation Period:** ${report.evaluationPeriod}`,
-        `- **Dataset Version:** ${report.datasetVersion}`,
-        `- **Model Version:** ${report.modelVersion}`,
-        `- **Evaluated At:** ${report.lastEvaluatedAt}`,
-        `- **Total Cases Evaluated:** ${report.totalCasesEvaluated}`,
-        `- **Passed:** ${report.passedCases} (${report.passRatePct}%)`,
-        `- **Failed:** ${report.failedCases}`,
-        `- **Constraint Violation Rate:** ${report.constraintViolationRatePct}%`,
-        `- **Budget Reconciliation Errors:** ${report.budgetReconciliationErrors}`,
-        `- **Evidence Coverage:** ${report.evidenceCoveragePct}%`,
-        `- **Unsupported Recommendation Rate:** ${report.unsupportedRecommendationRatePct}%`,
-        `- **Abstention Quality:** ${report.abstentionQualityPct ?? 'N/A'}%`,
-        ``,
-        `## Per-Case Summary (First 100 Rows)`,
-        ``,
-        `| Case ID | Client | Status | Allocated | Unallocated | Verdict |`,
-        `| --- | --- | --- | ---: | ---: | --- |`,
-        ...report.cases
-          .slice(0, 100)
-          .map(
-            (c) =>
-              `| ${c.caseId} | ${c.brand} | ${c.status} | $${c.allocatedUsd} | $${c.unallocatedUsd} | ${c.passed ? 'PASS' : 'FAIL'} |`,
-          ),
-      ];
-      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="marketmind_evaluation_report.md"`);
-      res.send(mdLines.join('\n') + '\n');
-      return;
+      const filteredCases = report.cases.filter((c) => {
+        if (verdictFilter === 'passed') return c.passed;
+        if (verdictFilter === 'failed') return !c.passed;
+        return true;
+      });
+      res.json({
+        ...report,
+        cases: filteredCases,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Evaluation failed') });
     }
-
-    if (kind === 'decision_audit') {
-      const auditRows = db
-        .prepare('SELECT * FROM ws_audit ORDER BY created_at DESC, rowid DESC')
-        .all();
-      const outcomeRows = db.prepare('SELECT * FROM ws_outcomes').all();
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="marketmind_decision_audit.json"`);
-      res.send(
-        JSON.stringify(
-          {
-            generatedAt: new Date().toISOString(),
-            auditEntriesCount: auditRows.length,
-            measuredOutcomesCount: outcomeRows.length,
-            auditEntries: auditRows,
-            measuredOutcomes: outcomeRows,
-          },
-          null,
-          2,
-        ),
-      );
-      return;
-    }
-
-    if (kind === 'usage_report') {
-      const usagePath = path.resolve(dataset.datasetDir, '../code/evaluation/usage_report.md');
-      const content = fs.existsSync(usagePath)
-        ? fs.readFileSync(usagePath, 'utf-8')
-        : `# MarketMind Model Usage Report\n\nNo LLM token usage log file recorded; deterministic planning ran with 0 remote tokens.\n`;
-      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="marketmind_usage_report.md"`);
-      res.send(content);
-      return;
-    }
-
-    res.status(400).json({ error: `Unsupported export kind: ${kind}` });
   });
 
-  router.get('/campaigns/:id', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    const campaign = dataset.campaigns.find((c) => c.campaignId === req.params.id);
-    if (!campaign) {
-      res.status(404).json({ error: 'Campaign not found' });
-      return;
-    }
-    const creatives = dataset.creatives
-      .filter((c) => c.campaignId === campaign.campaignId)
-      .map((c) => ({
-        ...c,
-        mediaUrls: c.mediaPaths.map((p) => `/api/v1/${p}`),
-      }));
-    const adIds = new Set(creatives.map((c) => c.adId));
-    const deliveries = dataset.deliveries.filter((d) => adIds.has(d.adId));
-    const delIds = new Set(deliveries.map((d) => d.deliveryId));
-    const scopeMap = new Map(dataset.scopes.map((s) => [s.scopeId, s]));
-    const outcomes = dataset.outcomes.filter((o) => delIds.has(o.deliveryId));
-    const secondaries = dataset.secondaries.filter((s) => delIds.has(s.deliveryId));
-    const abTests = dataset.abTests.filter((t) => delIds.has(t.deliveryId));
-    const videoSegments = dataset.videoSegments.filter((v) => delIds.has(v.deliveryId));
-    const adLimits = dataset.adLimits.filter((l) => adIds.has(l.adId));
+  router.post(
+    '/evaluation/run',
+    authMw.requireAuth,
+    authMw.requireRole('analyst'),
+    mutationLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!dataset) {
+          res.status(503).json({ error: 'Dataset not mounted' });
+          return;
+        }
+        const checked = validateObjectBody(req.body ?? {}, ['scope']);
+        if (!checked.ok) {
+          res.status(400).json({ error: checked.error });
+          return;
+        }
+        const scopeParam = typeof checked.data.scope === 'string' ? checked.data.scope : 'scored';
+        if (!ALLOWED_SCOPES.has(scopeParam)) {
+          res.status(400).json({ error: 'scope must be scored, sample, or all.' });
+          return;
+        }
+        const report = await runRealEvaluation(scopeParam, req);
+        if (!report) {
+          res.status(503).json({ error: 'Evaluation unavailable' });
+          return;
+        }
+        const cfg = loadDefaultConfig();
+        const evaluationId = `eval_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+        await repo.saveEvaluationRecord(dbScopeFor(req), {
+          evaluationId,
+          tenantId: req.principal!.tenantId,
+          datasetVersion: report.datasetVersion,
+          modelVersion: cfg.modelVersion,
+          optimizerVersion: cfg.optimizerVersion,
+          scope: scopeParam as 'scored' | 'sample' | 'all',
+          totalCases: report.totalCasesEvaluated,
+          passedCases: report.passedCases,
+          failedCases: report.failedCases,
+          metrics: {
+            passRatePct: report.passRatePct,
+            constraintViolationRatePct: report.constraintViolationRatePct,
+            budgetReconciliationErrors: report.budgetReconciliationErrors,
+            evidenceCoveragePct: report.evidenceCoveragePct,
+            unsupportedRecommendationRatePct: report.unsupportedRecommendationRatePct,
+            abstentionQualityPct: report.abstentionQualityPct,
+          },
+          validationResults: report.cases.slice(0, 200),
+          executedBy: req.principal!.actorId,
+          executedAt: report.lastEvaluatedAt,
+        });
 
-    const requests = [
-      ...dataset.sampleRequests.map((r) => ({ ...r, split: 'sample' as const })),
-      ...dataset.scoredRequests.map((r) => ({ ...r, split: 'scored' as const })),
-    ]
-      .filter((r) => r.campaignId === campaign.campaignId)
-      .map((r) => {
-        const row = db
-          .prepare('SELECT status, category, summary, unallocated_budget_usd FROM ws_decisions WHERE case_id = ? ORDER BY version_number DESC LIMIT 1')
-          .get(r.caseId) as Record<string, unknown> | undefined;
+        await logSecurityEvent(req, {
+          action: 'evaluation_executed',
+          resourceType: 'evaluation',
+          resourceId: evaluationId,
+          statusCode: 200,
+          detail: { scope: scopeParam, totalCases: report.totalCasesEvaluated, passedCases: report.passedCases },
+        });
+
+        res.json({ evaluationId, ...report });
+      } catch (err) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Evaluation execution failed') });
+      }
+    },
+  );
+
+  // --- CSV INGESTION & DECISION EXECUTION PIPELINE ENDPOINTS ---
+
+  router.post(
+    '/requests/import',
+    authMw.requireAuth,
+    authMw.requireRole('analyst'),
+    mutationLimiter,
+    express.text({ type: ['text/csv', 'text/plain'], limit: '5mb' }),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        let rawCsv = '';
+        let sourceName = 'uploaded_requests.csv';
+        let datasetVersion = 'api_import';
+        let rejectUnexpectedColumns = false;
+
+        if (typeof req.body === 'string') {
+          rawCsv = req.body;
+        } else {
+          const checked = validateObjectBody(req.body, [
+            'csv',
+            'sourceName',
+            'datasetVersion',
+            'rejectUnexpectedColumns',
+          ]);
+          if (!checked.ok) {
+            res.status(400).json({ error: checked.error });
+            return;
+          }
+          if (typeof checked.data.csv !== 'string' || !checked.data.csv.trim()) {
+            res.status(400).json({ error: 'Non-empty string field "csv" is required.' });
+            return;
+          }
+          rawCsv = checked.data.csv;
+          if (typeof checked.data.sourceName === 'string' && checked.data.sourceName.trim()) {
+            sourceName = checked.data.sourceName.trim().slice(0, 120);
+          }
+          if (typeof checked.data.datasetVersion === 'string' && checked.data.datasetVersion.trim()) {
+            datasetVersion = checked.data.datasetVersion.trim().slice(0, 64);
+          }
+          rejectUnexpectedColumns = Boolean(checked.data.rejectUnexpectedColumns);
+        }
+
+        const report = ingestMarketingRequestsCsv(rawCsv, {
+          sourceName,
+          datasetVersion,
+          rejectUnexpectedColumns,
+        });
+
+        // Enforce client isolation: scoped principals cannot import rows for another client
+        for (const item of report.validRequests) {
+          if (!principalAllowsCampaign(req.principal, item.request.campaignId, item.request.clientId)) {
+            res.status(403).json({
+              error: `Forbidden: principal is not permitted to import requests for campaign "${item.request.campaignId}".`,
+            });
+            return;
+          }
+        }
+
+        const now = new Date().toISOString();
+        await repo.saveImportBatchAtomic(dbScopeFor(req), {
+          batchId: report.batchId,
+          tenantId: req.principal!.tenantId,
+          sourceName: report.sourceName,
+          datasetVersion: report.datasetVersion,
+          contentSha256: report.contentSha256,
+          importedBy: req.principal!.actorId,
+          totalRows: report.totalRows,
+          validRows: report.validRows,
+          invalidRows: report.invalidRows,
+          duplicateRows: report.duplicateRows,
+          rejectedRows: report.rejectedRows,
+          processingDurationMs: report.processingDurationMs,
+          status: report.status,
+          createdAt: now,
+          validRequests: report.validRequests.map((vr) => ({
+            requestPk: `req_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+            caseId: vr.request.caseId,
+            clientId: vr.request.clientId,
+            campaignId: vr.request.campaignId,
+            budgetUsd: vr.request.budgetUsd,
+            primaryObjective: vr.request.objective,
+            secondaryConstraint: `${vr.request.secondaryMetric} ${vr.request.secondaryOperator} ${vr.request.secondaryLimitPct}%`,
+            asOfDate: vr.request.asOf,
+            decisionDeadline: vr.request.decisionDeadline,
+            originalRequest: vr.rawRow,
+          })),
+          errors: report.validationErrors.map((e) => ({
+            errorId: `err_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+            rowNumber: e.rowNumber,
+            caseId: e.caseId,
+            errorCode: e.errorCode,
+            errorMessage: e.errorMessage,
+            rawRow: e.rawRow,
+          })),
+        });
+
+        for (const vr of report.validRequests) {
+          importedRequestsByCase.set(vr.request.caseId, vr.request);
+        }
+
+        const statusCode = report.status === 'failed' ? 422 : 201;
+        await logSecurityEvent(req, {
+          action: 'requests_csv_imported',
+          resourceType: 'import_batch',
+          resourceId: report.batchId,
+          statusCode,
+          detail: {
+            totalRows: report.totalRows,
+            validRows: report.validRows,
+            invalidRows: report.invalidRows,
+            duplicateRows: report.duplicateRows,
+          },
+        });
+
+        const { validRequests: _omitRaw, ...summary } = report;
+        res.status(statusCode).json({
+          ...summary,
+          validCaseIds: report.validRequests.map((r) => r.request.caseId),
+        });
+      } catch (err) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'CSV import failed') });
+      }
+    },
+  );
+
+  router.post(
+    '/decisions/run',
+    authMw.requireAuth,
+    authMw.requireRole('analyst'),
+    mutationLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!dataset) {
+          res.status(503).json({ error: 'Dataset not mounted' });
+          return;
+        }
+        const checked = validateObjectBody(req.body, ['caseId', 'caseIds']);
+        if (!checked.ok) {
+          res.status(400).json({ error: checked.error });
+          return;
+        }
+
+        const idem = await checkOrReplayIdempotency({
+          repo,
+          req,
+          res,
+          routeKey: 'POST:/api/v1/decisions/run',
+        });
+        if (idem.handled) return;
+
+        const targetIds: string[] = [];
+        if (typeof checked.data.caseId === 'string' && checked.data.caseId.trim()) {
+          targetIds.push(checked.data.caseId.trim());
+        }
+        if (Array.isArray(checked.data.caseIds)) {
+          for (const rawId of checked.data.caseIds) {
+            if (typeof rawId === 'string' && rawId.trim()) targetIds.push(rawId.trim());
+          }
+        }
+        const uniqueIds = Array.from(new Set(targetIds));
+        if (uniqueIds.length === 0 || uniqueIds.length > 50) {
+          res.status(400).json({ error: 'Provide between 1 and 50 valid caseIds.' });
+          return;
+        }
+        for (const id of uniqueIds) {
+          if (!SAFE_ID_REGEX.test(id)) {
+            res.status(400).json({ error: `Invalid caseId format: "${id}".` });
+            return;
+          }
+        }
+
+        const dbScope = dbScopeFor(req);
+        const results: DecisionVersionRecord[] = [];
+        for (const cid of uniqueIds) {
+          const mReq = findRequestByCaseId(cid);
+          if (!mReq) {
+            res.status(404).json({ error: `Marketing request case "${cid}" not found.` });
+            return;
+          }
+          if (!principalAllowsCampaign(req.principal, mReq.campaignId, mReq.clientId)) {
+            res.status(403).json({ error: `Forbidden: client scope does not permit running "${cid}".` });
+            return;
+          }
+
+          const existing = await repo.getLatestDecision(dbScope, cid);
+          const fresh = buildInitialDecisionForRequest(mReq, dataset, dbScope.tenantId);
+          const now = new Date().toISOString();
+          const nextRec: DecisionVersionRecord = {
+            ...fresh,
+            versionNumber: existing ? existing.versionNumber + 1 : 1,
+            parentDecisionId: existing ? existing.decisionId : null,
+            idempotencyKey: idem.idempotencyKey,
+            createdAt: now,
+          };
+          const brand = dataset.campaigns.find((c) => c.campaignId === mReq.campaignId)?.brand ?? mReq.clientId;
+          await repo.createDecisionVersionAtomic(dbScope, {
+            decision: nextRec,
+            expectedParentVersion: existing ? existing.versionNumber : null,
+            audit: {
+              tenantId: dbScope.tenantId,
+              clientId: mReq.clientId,
+              decisionId: nextRec.decisionId,
+              caseId: nextRec.caseId,
+              campaignId: nextRec.campaignId,
+              brand,
+              versionNumber: nextRec.versionNumber,
+              fromStatus: existing?.status ?? 'generated',
+              toStatus: nextRec.status,
+              actor: req.principal!.actorId,
+              actorRole: req.principal!.role,
+              eventType: 'recommendation_created',
+              reasonCode: 'engine_run',
+              reasonText: nextRec.summary,
+              createdAt: now,
+            },
+            evidenceSnapshot: buildEvidenceSnapshotPayload(nextRec, mReq),
+          });
+          results.push(nextRec);
+        }
+
+        const responseBody = { ok: true, count: results.length, decisions: results };
+        await idem.saveResult(201, responseBody);
+        await logSecurityEvent(req, {
+          action: 'decisions_executed',
+          resourceType: 'decision',
+          resourceId: uniqueIds.join(',').slice(0, 64),
+          statusCode: 201,
+          idempotencyKey: idem.idempotencyKey,
+          detail: { count: results.length },
+        });
+        res.status(201).json(responseBody);
+      } catch (err) {
+        if (err instanceof ConcurrencyConflictError) {
+          res.status(409).json({ error: err.message });
+          return;
+        }
+        if (err instanceof FinancialInvariantError) {
+          res.status(422).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Decision execution failed') });
+      }
+    },
+  );
+
+  // --- EXPORT ENDPOINTS ---
+
+  router.get('/export/validate', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const scopeParam = typeof req.query.scope === 'string' ? req.query.scope : 'scored';
+      const built = await buildOfficialOutputCsvAndValidate(scopeParam, req);
+      if (!built) {
+        res.status(503).json({ error: 'Dataset not mounted' });
+        return;
+      }
+      res.json({
+        validation: built.validation,
+        previewRows: built.previewRows,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Export validation failed') });
+    }
+  });
+
+  router.get(
+    '/export/csv',
+    authMw.requireAuth,
+    authMw.requireRole('analyst'),
+    exportLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!dataset) {
+          res.status(503).json({ error: 'Dataset not mounted' });
+          return;
+        }
+        const scopeParam = typeof req.query.scope === 'string' ? req.query.scope : 'scored';
+        const built = await buildOfficialOutputCsvAndValidate(scopeParam, req);
+        if (!built) {
+          res.status(503).json({ error: 'Export unavailable' });
+          return;
+        }
+        if (!built.validation.valid) {
+          res.status(422).json({
+            error: 'Official CSV validation failed. Resolve flagged cases before exporting.',
+            validation: built.validation,
+          });
+          return;
+        }
+
+        await logSecurityEvent(req, {
+          action: 'official_csv_exported',
+          resourceType: 'export',
+          resourceId: `official_${scopeParam}`,
+          statusCode: 200,
+          detail: { rowCount: built.validation.rowCount, sha256: built.validation.sha256 },
+        });
+
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="marketmind_${built.validation.scope}_output.csv"`);
+        res.setHeader('X-MarketMind-Export-Sha256', built.validation.sha256);
+        res.setHeader('X-MarketMind-Row-Count', String(built.validation.rowCount));
+        res.setHeader('X-MarketMind-Schema-Version', built.validation.schemaVersion);
+        res.send(built.csvContent);
+      } catch (err) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Official CSV export failed') });
+      }
+    },
+  );
+
+  router.get(
+    '/export/download',
+    authMw.requireAuth,
+    authMw.requireRole('analyst'),
+    exportLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!dataset) {
+          res.status(503).json({ error: 'Dataset not mounted' });
+          return;
+        }
+        const kind = typeof req.query.kind === 'string' ? req.query.kind : 'results_csv';
+        const scopeParam = typeof req.query.scope === 'string' ? req.query.scope : 'scored';
+
+        if (kind === 'results_csv') {
+          const built = await buildOfficialOutputCsvAndValidate(scopeParam, req);
+          if (!built) {
+            res.status(503).json({ error: 'Export unavailable' });
+            return;
+          }
+          if (!built.validation.valid) {
+            res.status(422).json({
+              error: 'Export validation failed. Resolve flagged cases before exporting.',
+              validation: built.validation,
+            });
+            return;
+          }
+          await logSecurityEvent(req, {
+            action: 'export_downloaded',
+            resourceType: 'export',
+            resourceId: `${kind}_${scopeParam}`,
+            statusCode: 200,
+            detail: { rowCount: built.validation.rowCount, sha256: built.validation.sha256 },
+          });
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="marketmind_${built.validation.scope}_output.csv"`);
+          res.setHeader('X-MarketMind-Export-Sha256', built.validation.sha256);
+          res.setHeader('X-MarketMind-Row-Count', String(built.validation.rowCount));
+          res.setHeader('X-MarketMind-Schema-Version', built.validation.schemaVersion);
+          res.send(built.csvContent);
+          return;
+        }
+
+        if (kind === 'decision_history_csv') {
+          const entries = (await repo.listRecentAudit(dbScopeFor(req), 1000)).filter((a) =>
+            principalAllowsCampaign(req.principal, a.campaignId, a.clientId),
+          );
+          const csv = buildDecisionHistoryCsv(entries);
+          await logSecurityEvent(req, {
+            action: 'export_downloaded',
+            resourceType: 'export',
+            resourceId: kind,
+            statusCode: 200,
+            detail: { rowCount: entries.length },
+          });
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader('Content-Disposition', 'attachment; filename="marketmind_decision_history.csv"');
+          res.send(csv);
+          return;
+        }
+
+        if (kind === 'campaign_performance_csv') {
+          const persistedMap = await repo.getLatestDecisionsMap(dbScopeFor(req));
+          const campaigns = deriveCampaignMetrics(persistedMap, 'all', req.principal);
+          const csv = buildCampaignPerformanceCsv(campaigns);
+          await logSecurityEvent(req, {
+            action: 'export_downloaded',
+            resourceType: 'export',
+            resourceId: kind,
+            statusCode: 200,
+            detail: { rowCount: campaigns.length },
+          });
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader('Content-Disposition', 'attachment; filename="marketmind_campaign_performance.csv"');
+          res.send(csv);
+          return;
+        }
+
+        if (kind === 'evaluation_csv') {
+          const report = await runRealEvaluation(scopeParam, req);
+          if (!report) {
+            res.status(503).json({ error: 'Evaluation unavailable' });
+            return;
+          }
+          const csv = buildEvaluationResultsCsv(report.cases);
+          await logSecurityEvent(req, {
+            action: 'export_downloaded',
+            resourceType: 'export',
+            resourceId: kind,
+            statusCode: 200,
+            detail: { rowCount: report.cases.length },
+          });
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="marketmind_evaluation_${scopeParam}.csv"`);
+          res.send(csv);
+          return;
+        }
+
+        if (kind === 'evaluation_report') {
+          const report = await runRealEvaluation(scopeParam, req);
+          if (!report) {
+            res.status(503).json({ error: 'Evaluation unavailable' });
+            return;
+          }
+          const mdLines = [
+            `# MarketMind Independent Evaluation Report (${scopeParam})`,
+            ``,
+            `- **Evaluation Period:** ${report.evaluationPeriod}`,
+            `- **Dataset Version:** ${report.datasetVersion}`,
+            `- **Model Version:** ${report.modelVersion}`,
+            `- **Evaluated At:** ${report.lastEvaluatedAt}`,
+            `- **Total Cases Evaluated:** ${report.totalCasesEvaluated}`,
+            `- **Passed:** ${report.passedCases} (${report.passRatePct}%)`,
+            `- **Failed:** ${report.failedCases}`,
+            `- **Constraint Violation Rate:** ${report.constraintViolationRatePct}%`,
+            `- **Budget Reconciliation Errors:** ${report.budgetReconciliationErrors}`,
+            `- **Evidence Coverage:** ${report.evidenceCoveragePct}%`,
+            `- **Unsupported Recommendation Rate:** ${report.unsupportedRecommendationRatePct}%`,
+            `- **Abstention Quality:** ${report.abstentionQualityPct ?? 'N/A'}%`,
+            ``,
+            `## Per-Case Summary (First 100 Rows)`,
+            ``,
+            `| Case ID | Client | Status | Allocated | Unallocated | Verdict |`,
+            `| --- | --- | --- | ---: | ---: | --- |`,
+            ...report.cases
+              .slice(0, 100)
+              .map(
+                (c) =>
+                  `| ${c.caseId} | ${c.brand} | ${c.status} | $${c.allocatedUsd} | $${c.unallocatedUsd} | ${c.passed ? 'PASS' : 'FAIL'} |`,
+              ),
+          ];
+          await logSecurityEvent(req, {
+            action: 'export_downloaded',
+            resourceType: 'export',
+            resourceId: kind,
+            statusCode: 200,
+          });
+          res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="marketmind_evaluation_report.md"`);
+          res.send(mdLines.join('\n') + '\n');
+          return;
+        }
+
+        if (kind === 'decision_audit') {
+          const dbScope = dbScopeFor(req);
+          const auditRows = (await repo.listRecentAudit(dbScope, 1000)).filter((a) =>
+            principalAllowsCampaign(req.principal, a.campaignId, a.clientId),
+          );
+          const outcomeRows = (await repo.listAllOutcomes(dbScope)).filter((o) =>
+            principalAllowsCampaign(req.principal, o.campaignId, o.clientId),
+          );
+          await logSecurityEvent(req, {
+            action: 'export_downloaded',
+            resourceType: 'export',
+            resourceId: kind,
+            statusCode: 200,
+            detail: { auditEntriesCount: auditRows.length },
+          });
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="marketmind_decision_audit.json"`);
+          res.send(
+            JSON.stringify(
+              {
+                generatedAt: new Date().toISOString(),
+                auditEntriesCount: auditRows.length,
+                measuredOutcomesCount: outcomeRows.length,
+                auditEntries: auditRows,
+                measuredOutcomes: outcomeRows,
+              },
+              null,
+              2,
+            ),
+          );
+          return;
+        }
+
+        if (kind === 'usage_report') {
+          const usagePath = path.resolve(dataset.datasetDir, '../code/evaluation/usage_report.md');
+          const content = fs.existsSync(usagePath)
+            ? fs.readFileSync(usagePath, 'utf-8')
+            : `# MarketMind Model Usage Report\n\nNo LLM token usage log file recorded; deterministic planning ran with 0 remote tokens.\n`;
+          res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="marketmind_usage_report.md"`);
+          res.send(content);
+          return;
+        }
+
+        res.status(400).json({ error: `Unsupported export kind: ${kind}` });
+      } catch (err) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Export download failed') });
+      }
+    },
+  );
+
+  router.get('/campaigns/:id', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!dataset) {
+        res.status(503).json({ error: 'Dataset not mounted' });
+        return;
+      }
+      if (!SAFE_ID_REGEX.test(req.params.id)) {
+        res.status(400).json({ error: 'Invalid campaign id parameter.' });
+        return;
+      }
+      const campaign = dataset.campaigns.find((c) => c.campaignId === req.params.id);
+      if (!campaign) {
+        res.status(404).json({ error: 'Campaign not found' });
+        return;
+      }
+      if (!principalAllowsCampaign(req.principal, campaign.campaignId, campaign.clientId)) {
+        res.status(403).json({ error: 'Forbidden: client scope does not permit access to this campaign.' });
+        return;
+      }
+
+      const creatives = dataset.creatives
+        .filter((c) => c.campaignId === campaign.campaignId)
+        .map((c) => ({
+          ...c,
+          mediaUrls: c.mediaPaths.map((p) => `/api/v1/${p}`),
+        }));
+      const adIds = new Set(creatives.map((c) => c.adId));
+      const deliveries = dataset.deliveries.filter((d) => adIds.has(d.adId));
+      const delIds = new Set(deliveries.map((d) => d.deliveryId));
+      const scopeMap = new Map(dataset.scopes.map((s) => [s.scopeId, s]));
+      const outcomes = dataset.outcomes.filter((o) => delIds.has(o.deliveryId));
+      const secondaries = dataset.secondaries.filter((s) => delIds.has(s.deliveryId));
+      const abTests = dataset.abTests.filter((t) => delIds.has(t.deliveryId));
+      const videoSegments = dataset.videoSegments.filter((v) => delIds.has(v.deliveryId));
+      const adLimits = dataset.adLimits.filter((l) => adIds.has(l.adId));
+
+      const persistedMap = await repo.getLatestDecisionsMap(dbScopeFor(req));
+      const requests = [
+        ...dataset.sampleRequests.map((r) => ({ ...r, split: 'sample' as const })),
+        ...dataset.scoredRequests.map((r) => ({ ...r, split: 'scored' as const })),
+      ]
+        .filter((r) => r.campaignId === campaign.campaignId)
+        .map((r) => {
+          const dec = persistedMap.get(r.caseId);
+          return {
+            ...r,
+            decisionStatus: dec ? dec.status : 'pending_review',
+            category: dec ? dec.category : null,
+            summary: dec ? dec.summary : null,
+            unallocatedBudgetUsd: dec ? dec.unallocatedBudgetUsd : null,
+          };
+        });
+
+      const marketPerformance = deliveries.map((d) => {
+        const s = scopeMap.get(d.scopeId);
+        const dOuts = outcomes.filter((o) => o.deliveryId === d.deliveryId && o.stage === 'outcome');
+        const dSec = secondaries.find((sec) => sec.deliveryId === d.deliveryId);
+        const mainOut = dOuts[0];
+        const secPct =
+          dSec && dSec.numerator !== null && dSec.denominator !== null && dSec.denominator > 0
+            ? Math.round((dSec.numerator / dSec.denominator) * 10000) / 100
+            : null;
         return {
-          ...r,
-          decisionStatus: row ? String(row.status) : 'pending_review',
-          category: row ? String(row.category) : null,
-          summary: row ? String(row.summary) : null,
-          unallocatedBudgetUsd: row ? Number(row.unallocated_budget_usd) : null,
+          ...d,
+          country: s?.country ?? '',
+          region: s?.region ?? null,
+          platform: s?.platform ?? '',
+          channel: s?.channel ?? '',
+          audience: s?.audience ?? '',
+          eligible: s?.eligible ?? null,
+          maxSpendUsd: s?.maxSpendUsd ?? null,
+          outcomeEvent: mainOut?.event ?? null,
+          outcomeCount: mainOut?.count ?? null,
+          costPerOutcomeUsd:
+            mainOut?.count && mainOut.count > 0 ? Math.round((d.spendUsd / mainOut.count) * 100) / 100 : null,
+          secondaryMetric: dSec?.metric ?? null,
+          secondaryRatePct: secPct,
+          secondaryStatus: dSec?.settlesOn ? 'pending' : secPct !== null ? 'confirmed' : 'unavailable',
         };
       });
 
-    const marketPerformance = deliveries.map((d) => {
-      const s = scopeMap.get(d.scopeId);
-      const dOuts = outcomes.filter((o) => o.deliveryId === d.deliveryId && o.stage === 'outcome');
-      const dSec = secondaries.find((sec) => sec.deliveryId === d.deliveryId);
-      const mainOut = dOuts[0];
-      const secPct =
-        dSec && dSec.numerator !== null && dSec.denominator !== null && dSec.denominator > 0
-          ? Math.round((dSec.numerator / dSec.denominator) * 10000) / 100
-          : null;
-      return {
-        ...d,
-        country: s?.country ?? '',
-        region: s?.region ?? null,
-        platform: s?.platform ?? '',
-        channel: s?.channel ?? '',
-        audience: s?.audience ?? '',
-        eligible: s?.eligible ?? null,
-        maxSpendUsd: s?.maxSpendUsd ?? null,
-        outcomeEvent: mainOut?.event ?? null,
-        outcomeCount: mainOut?.count ?? null,
-        costPerOutcomeUsd:
-          mainOut?.count && mainOut.count > 0 ? Math.round((d.spendUsd / mainOut.count) * 100) / 100 : null,
-        secondaryMetric: dSec?.metric ?? null,
-        secondaryRatePct: secPct,
-        secondaryStatus: dSec?.settlesOn ? 'pending' : secPct !== null ? 'confirmed' : 'unavailable',
-      };
-    });
-
-    res.json({
-      campaign,
-      creatives,
-      marketPerformance,
-      abTests,
-      videoSegments,
-      adLimits,
-      requests,
-    });
+      res.json({
+        campaign,
+        creatives,
+        marketPerformance,
+        abTests,
+        videoSegments,
+        adLimits,
+        requests,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to load campaign detail') });
+    }
   });
 
-  router.get('/decisions', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    const statusFilter = typeof req.query.status === 'string' ? req.query.status : 'all';
-    const categoryFilter = typeof req.query.category === 'string' ? req.query.category : 'all';
-    const campaignFilter = typeof req.query.campaignId === 'string' ? req.query.campaignId : 'all';
-    const splitFilter = typeof req.query.split === 'string' ? req.query.split : 'all';
-    const search = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-    const limit = Math.min(Number(req.query.limit ?? 120), 550);
+  router.get('/decisions', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!dataset) {
+        res.status(503).json({ error: 'Dataset not mounted' });
+        return;
+      }
+      const statusFilter = typeof req.query.status === 'string' ? req.query.status : 'all';
+      const categoryFilter = typeof req.query.category === 'string' ? req.query.category : 'all';
+      const campaignFilter = typeof req.query.campaignId === 'string' ? req.query.campaignId.trim() : 'all';
+      const splitFilter = typeof req.query.split === 'string' ? req.query.split : 'all';
+      const search = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+      const limit = Math.min(Math.max(1, Number(req.query.limit ?? 120) || 120), 550);
 
-    const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
-    const latestRows = db
-      .prepare(
-        `SELECT d.* FROM ws_decisions d
-         JOIN (SELECT case_id, MAX(version_number) AS max_ver FROM ws_decisions GROUP BY case_id) m
-         ON d.case_id = m.case_id AND d.version_number = m.max_ver`,
-      )
-      .all() as Array<Record<string, unknown>>;
-    const decByCase = new Map(latestRows.map((r) => [String(r.case_id), rowToDecision(r)]));
-
-    const combined = [
-      ...dataset.sampleRequests.map((r) => ({ req: r, split: 'sample' })),
-      ...dataset.scoredRequests.map((r) => ({ req: r, split: 'scored' })),
-    ];
-
-    const items: Array<Record<string, unknown>> = [];
-    for (const { req: r, split } of combined) {
-      if (campaignFilter !== 'all' && r.campaignId !== campaignFilter) continue;
-      if (splitFilter !== 'all' && split !== splitFilter) continue;
-
-      const dec = decByCase.get(r.caseId);
-      const status = dec?.status ?? 'pending_review';
-      const category = dec?.category ?? (dataset.workedPlans.has(r.caseId) ? 'reallocate_budget' : 'monitor_performance');
-      if (statusFilter !== 'all' && status !== statusFilter) continue;
-      if (categoryFilter !== 'all' && category !== categoryFilter) continue;
-
-      const camp = campById.get(r.campaignId);
-      const summary = dec?.summary ?? r.question.slice(0, 110);
-      if (search) {
-        const hay = `${r.caseId} ${r.campaignId} ${camp?.brand ?? ''} ${summary} ${r.question}`.toLowerCase();
-        if (!hay.includes(search)) continue;
+      if (campaignFilter !== 'all' && !SAFE_ID_REGEX.test(campaignFilter)) {
+        res.status(400).json({ error: 'Invalid campaignId query parameter.' });
+        return;
+      }
+      if (campaignFilter !== 'all' && !principalAllowsCampaign(req.principal, campaignFilter)) {
+        res.status(403).json({ error: 'Forbidden: client scope does not permit access to this campaign.' });
+        return;
       }
 
-      const failedChecks = dec?.checks.filter((c) => c.passed === false).length ?? 0;
-      const pendingChecks = dec?.checks.filter((c) => c.status === 'pending').length ?? 0;
+      const dbScope = dbScopeFor(req);
+      const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
+      const decByCase = await repo.getLatestDecisionsMap(dbScope);
 
-      items.push({
-        caseId: r.caseId,
-        campaignId: r.campaignId,
-        brand: camp?.brand ?? r.clientId,
-        campaignTitle: camp?.title ?? r.campaignId,
-        datasetSplit: split,
-        question: r.question,
-        asOfDate: r.asOf,
-        decisionDeadline: r.decisionDeadline,
-        budgetUsd: r.budgetUsd,
-        objective: r.objective,
-        successEvent: r.successEvent,
-        secondaryMetric: r.secondaryMetric,
-        secondaryOperator: r.secondaryOperator,
-        secondaryLimitPct: r.secondaryLimitPct,
-        decisionId: dec?.decisionId ?? null,
-        versionNumber: dec?.versionNumber ?? 1,
-        status,
-        category,
-        summary,
-        unallocatedBudgetUsd: dec?.unallocatedBudgetUsd ?? r.budgetUsd,
-        evidenceCount: dec?.evidenceRefs.length ?? 0,
-        constraintStatus: failedChecks > 0 ? 'violation' : pendingChecks > 0 ? 'pending' : 'compliant',
-      });
-      if (items.length >= limit) break;
-    }
+      const combined = [
+        ...dataset.sampleRequests.map((r) => ({ req: r, split: 'sample' })),
+        ...dataset.scoredRequests.map((r) => ({ req: r, split: 'scored' })),
+      ];
 
-    res.json({ decisions: items });
-  });
+      const items: Array<Record<string, unknown>> = [];
+      for (const { req: r, split } of combined) {
+        if (!principalAllowsCampaign(req.principal, r.campaignId, r.clientId)) continue;
+        if (campaignFilter !== 'all' && r.campaignId !== campaignFilter) continue;
+        if (splitFilter !== 'all' && split !== splitFilter) continue;
 
-  router.get('/decisions/:caseId', (req: Request, res: Response) => {
-    const built = getOrBuildLatestDecision(req.params.caseId);
-    if (!built || !dataset) {
-      res.status(404).json({ error: 'Decision case not found' });
-      return;
-    }
-    const { request, decision } = built;
-    const campaign = dataset.campaigns.find((c) => c.campaignId === request.campaignId);
-    const scopes = dataset.scopes.filter((s) => s.caseId === request.caseId);
-    const scopeIds = new Set(scopes.map((s) => s.scopeId));
-    const creatives = dataset.creatives
-      .filter((c) => c.campaignId === request.campaignId)
-      .map((c) => ({ ...c, mediaUrls: c.mediaPaths.map((p) => `/api/v1/${p}`) }));
+        const dec = resolveDecisionForRequest(r, decByCase, dbScope.tenantId);
+        const status = dec.status;
+        const category = dec.category;
+        if (statusFilter !== 'all' && status !== statusFilter) continue;
+        if (categoryFilter !== 'all' && category !== categoryFilter) continue;
 
-    const deliveries = dataset.deliveries.filter(
-      (d) => scopeIds.has(d.scopeId) && d.deliveryDate <= request.asOf,
-    );
-    const comparablePerformance = deliveries.map((d) => {
-      const s = scopes.find((sc) => sc.scopeId === d.scopeId);
-      const out = dataset.outcomes.find(
-        (o) =>
-          o.deliveryId === d.deliveryId &&
-          o.stage === 'outcome' &&
-          o.reportedOn <= request.asOf &&
-          o.event === request.successEvent,
-      ) ?? dataset.outcomes.find((o) => o.deliveryId === d.deliveryId && o.stage === 'outcome' && o.reportedOn <= request.asOf);
-      const sec = dataset.secondaries.find(
-        (sr) => sr.deliveryId === d.deliveryId && sr.reportedOn <= request.asOf,
-      );
-      const adLim = dataset.adLimits.find(
-        (l) => l.adId === d.adId && l.scopeId === d.scopeId && l.effectiveOn <= request.asOf,
-      );
-      const secRate =
-        sec && sec.numerator !== null && sec.denominator !== null && sec.denominator > 0 && !sec.settlesOn
-          ? Math.round((sec.numerator / sec.denominator) * 10000) / 100
-          : null;
-      return {
-        deliveryId: d.deliveryId,
-        adId: d.adId,
-        scopeId: d.scopeId,
-        country: s?.country ?? '',
-        region: s?.region ?? null,
-        platform: s?.platform ?? '',
-        channel: s?.channel ?? '',
-        eligible: s?.eligible ?? null,
-        scopeMaxSpendUsd: s?.maxSpendUsd ?? null,
-        adMaxSpendUsd: adLim?.maxSpendUsd ?? null,
-        deliveryDate: d.deliveryDate,
-        impressions: d.impressions,
-        clicks: d.clicks,
-        spendUsd: d.spendUsd,
-        outcomesCount: out?.count ?? null,
-        costPerOutcomeUsd: out?.count && out.count > 0 ? Math.round((d.spendUsd / out.count) * 100) / 100 : null,
-        secondaryRatePct: secRate,
-        secondaryNumerator: sec?.numerator ?? null,
-        secondaryDenominator: sec?.denominator ?? null,
-        secondaryStatus: sec?.settlesOn ? 'pending' : secRate !== null ? 'confirmed' : 'unavailable',
-        secondarySettlesOn: sec?.settlesOn ?? null,
-      };
-    });
-
-    const delIds = new Set(deliveries.map((d) => d.deliveryId));
-    const videoSegments = dataset.videoSegments.filter((v) => delIds.has(v.deliveryId));
-    const abTests = dataset.abTests.filter((t) => delIds.has(t.deliveryId));
-
-    const auditTrail = db
-      .prepare('SELECT * FROM ws_audit WHERE case_id = ? ORDER BY created_at ASC, rowid ASC')
-      .all(request.caseId) as Array<Record<string, unknown>>;
-    const versions = db
-      .prepare('SELECT * FROM ws_decisions WHERE case_id = ? ORDER BY version_number DESC')
-      .all(request.caseId) as Array<Record<string, unknown>>;
-    const outcomes = db
-      .prepare('SELECT * FROM ws_outcomes WHERE case_id = ? ORDER BY recorded_at DESC')
-      .all(request.caseId) as Array<Record<string, unknown>>;
-
-    res.json({
-      request: {
-        ...request,
-        brand: campaign?.brand ?? request.clientId,
-        campaignTitle: campaign?.title ?? request.campaignId,
-        qualifyingOutcomeDefinition: campaign?.qualifyingOutcomeDefinition ?? '',
-      },
-      decision,
-      scopes,
-      creatives,
-      comparablePerformance,
-      videoSegments,
-      abTests,
-      versions: versions.map(rowToDecision),
-      auditTrail: auditTrail.map((a) => ({
-        auditId: a.audit_id,
-        decisionId: a.decision_id,
-        versionNumber: a.version_number,
-        fromStatus: a.from_status,
-        toStatus: a.to_status,
-        actor: a.actor,
-        eventType: a.event_type,
-        reasonCode: a.reason_code,
-        reasonText: a.reason_text,
-        createdAt: a.created_at,
-      })),
-      actualOutcomes: outcomes.map((o) => ({
-        outcomeId: o.outcome_id,
-        decisionId: o.decision_id,
-        observedSpendUsd: o.observed_spend_usd,
-        qualifyingOutcomes: o.qualifying_outcomes,
-        observedPrimaryValue: o.observed_primary_value,
-        observedSecondaryPct: o.observed_secondary_pct,
-        metSecondaryLimit: o.met_secondary_limit === null ? null : Number(o.met_secondary_limit) === 1,
-        windowStart: o.window_start,
-        windowEnd: o.window_end,
-        notes: o.notes,
-        recordedAt: o.recorded_at,
-      })),
-    });
-  });
-
-  router.post('/decisions/:caseId/review', (req: Request, res: Response) => {
-    const built = getOrBuildLatestDecision(req.params.caseId);
-    if (!built || !dataset) {
-      res.status(404).json({ error: 'Decision case not found' });
-      return;
-    }
-    const { request, decision } = built;
-    const body = (req.body ?? {}) as {
-      action?: LifecycleStatus;
-      reasonCode?: string;
-      reasonText?: string;
-      reviewer?: string;
-      allocations?: WorkspaceAllocation[];
-    };
-    const action = body.action;
-    if (!action || !['approved', 'rejected', 'modified'].includes(action)) {
-      res.status(400).json({ error: 'action must be approved, rejected, or modified' });
-      return;
-    }
-    if (!VALID_TRANSITIONS[decision.status].includes(action)) {
-      res.status(400).json({ error: `Cannot transition decision from ${decision.status} to ${action}` });
-      return;
-    }
-    if (action === 'rejected' && !body.reasonText?.trim() && !body.reasonCode?.trim()) {
-      res.status(400).json({ error: 'Please provide a rejection reason before rejecting a recommendation.' });
-      return;
-    }
-
-    const nextAllocs = body.allocations ?? decision.allocations;
-    const validation = validateAllocations(request, nextAllocs, dataset);
-    if (body.allocations && !validation.valid) {
-      const msg = validation.checks
-        .filter((c) => c.passed !== true)
-        .map((c) => c.detail)
-        .join('; ');
-      res.status(400).json({ error: `Hard constraint violation: ${msg}`, checks: validation.checks });
-      return;
-    }
-
-    const brand = dataset.campaigns.find((c) => c.campaignId === request.campaignId)?.brand ?? request.clientId;
-    const now = new Date().toISOString();
-    const nextRec: DecisionVersionRecord = {
-      ...decision,
-      decisionId: `dec_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
-      versionNumber: decision.versionNumber + 1,
-      parentDecisionId: decision.decisionId,
-      status: action,
-      allocations: nextAllocs,
-      unallocatedBudgetUsd: body.allocations ? validation.unallocatedBudgetUsd : decision.unallocatedBudgetUsd,
-      checks: body.allocations ? validation.checks : decision.checks,
-      createdAt: now,
-    };
-
-    const eventType =
-      action === 'approved'
-        ? 'decision_approved'
-        : action === 'rejected'
-          ? 'decision_rejected'
-          : 'decision_modified';
-
-    persistDecisionAndAudit(nextRec, brand, {
-      fromStatus: decision.status,
-      toStatus: action,
-      actor: body.reviewer?.trim() || 'Marketing Lead',
-      eventType,
-      reasonCode: body.reasonCode?.trim() || null,
-      reasonText: body.reasonText?.trim() || null,
-      createdAt: now,
-    });
-
-    res.json({ ok: true, decision: nextRec });
-  });
-
-  router.post('/decisions/:caseId/implement', (req: Request, res: Response) => {
-    const built = getOrBuildLatestDecision(req.params.caseId);
-    if (!built || !dataset) {
-      res.status(404).json({ error: 'Decision case not found' });
-      return;
-    }
-    const { request, decision } = built;
-    if (!VALID_TRANSITIONS[decision.status].includes('implemented')) {
-      res.status(400).json({ error: `Approve or finalize allocations before marking implemented (current: ${decision.status}).` });
-      return;
-    }
-    const brand = dataset.campaigns.find((c) => c.campaignId === request.campaignId)?.brand ?? request.clientId;
-    const now = new Date().toISOString();
-    const nextRec: DecisionVersionRecord = {
-      ...decision,
-      decisionId: `dec_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
-      versionNumber: decision.versionNumber + 1,
-      parentDecisionId: decision.decisionId,
-      status: 'implemented',
-      createdAt: now,
-    };
-    persistDecisionAndAudit(nextRec, brand, {
-      fromStatus: decision.status,
-      toStatus: 'implemented',
-      actor: 'Marketing Ops',
-      eventType: 'budget_change_confirmed',
-      reasonCode: 'budget_confirmed',
-      reasonText: `Confirmed $${(request.budgetUsd - nextRec.unallocatedBudgetUsd).toFixed(2)} allocation`,
-      createdAt: now,
-    });
-    res.json({ ok: true, decision: nextRec });
-  });
-
-  router.post('/decisions/:caseId/outcome', (req: Request, res: Response) => {
-    const built = getOrBuildLatestDecision(req.params.caseId);
-    if (!built || !dataset) {
-      res.status(404).json({ error: 'Decision case not found' });
-      return;
-    }
-    const { request, decision } = built;
-    if (!VALID_TRANSITIONS[decision.status].includes('outcome_recorded')) {
-      res.status(400).json({ error: `Confirm budget implementation before recording outcome (current: ${decision.status}).` });
-      return;
-    }
-    const body = (req.body ?? {}) as {
-      observedSpendUsd?: number;
-      qualifyingOutcomes?: number;
-      observedPrimaryValue?: number | null;
-      observedSecondaryPct?: number | null;
-      windowStart?: string;
-      windowEnd?: string;
-      notes?: string;
-    };
-    if (typeof body.observedSpendUsd !== 'number' || typeof body.qualifyingOutcomes !== 'number') {
-      res.status(400).json({ error: 'observedSpendUsd and qualifyingOutcomes are required numbers.' });
-      return;
-    }
-    const metLimit =
-      typeof body.observedSecondaryPct === 'number'
-        ? request.secondaryOperator === '<='
-          ? body.observedSecondaryPct <= request.secondaryLimitPct
-          : body.observedSecondaryPct >= request.secondaryLimitPct
-        : null;
-
-    const now = new Date().toISOString();
-    const brand = dataset.campaigns.find((c) => c.campaignId === request.campaignId)?.brand ?? request.clientId;
-    const nextRec: DecisionVersionRecord = {
-      ...decision,
-      decisionId: `dec_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
-      versionNumber: decision.versionNumber + 1,
-      parentDecisionId: decision.decisionId,
-      status: 'outcome_recorded',
-      createdAt: now,
-    };
-    persistDecisionAndAudit(nextRec, brand, {
-      fromStatus: decision.status,
-      toStatus: 'outcome_recorded',
-      actor: 'Marketing Ops',
-      eventType: 'outcome_recorded',
-      reasonCode: 'actual_outcome',
-      reasonText: body.notes?.trim() || `${body.qualifyingOutcomes} qualifying outcomes observed on $${body.observedSpendUsd}`,
-      createdAt: now,
-    });
-
-    const outcomeId = `out_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-    db.prepare(
-      `INSERT INTO ws_outcomes (
-        outcome_id, decision_id, case_id, observed_spend_usd, qualifying_outcomes,
-        observed_primary_value, observed_secondary_pct, met_secondary_limit,
-        window_start, window_end, notes, recorded_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      outcomeId,
-      nextRec.decisionId,
-      request.caseId,
-      body.observedSpendUsd,
-      body.qualifyingOutcomes,
-      body.observedPrimaryValue ?? null,
-      body.observedSecondaryPct ?? null,
-      metLimit === null ? null : metLimit ? 1 : 0,
-      body.windowStart ?? request.asOf,
-      body.windowEnd ?? request.decisionDeadline,
-      body.notes ?? null,
-      now,
-    );
-
-    // Sync outcome to Supabase Postgres
-    void supabaseBridge.syncOutcome({
-      outcomeId,
-      decisionId: nextRec.decisionId,
-      caseId: request.caseId,
-      observedSpendUsd: body.observedSpendUsd,
-      qualifyingOutcomes: body.qualifyingOutcomes,
-      observedPrimaryValue: body.observedPrimaryValue ?? null,
-      observedSecondaryPct: body.observedSecondaryPct ?? null,
-      metSecondaryLimit: metLimit,
-      windowStart: body.windowStart ?? request.asOf,
-      windowEnd: body.windowEnd ?? request.decisionDeadline,
-      notes: body.notes ?? null,
-      recordedAt: now,
-    });
-
-    // Sync with DecisionMemoryStore
-    if (memoryStore.get(request.caseId)) {
-      memoryStore.recordPostDecisionOutcome(request.caseId, {
-        recordedAt: now,
-        settledAt: body.windowEnd ?? request.decisionDeadline,
-        accepted: true,
-        implementedBudgetUsd: body.observedSpendUsd,
-        observedOutcomes: body.qualifyingOutcomes,
-        observedSecondaryRatePct: body.observedSecondaryPct ?? null,
-        randomizedHoldoutVerified: false,
-        notes: body.notes,
-      });
-    }
-
-    res.json({ ok: true, decision: nextRec, outcomeId });
-  });
-
-  router.get('/budget-planner', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
-    const latestRows = db
-      .prepare(
-        `SELECT d.* FROM ws_decisions d
-         JOIN (SELECT case_id, MAX(version_number) AS max_ver FROM ws_decisions GROUP BY case_id) m
-         ON d.case_id = m.case_id AND d.version_number = m.max_ver
-         ORDER BY d.case_id ASC LIMIT 60`,
-      )
-      .all() as Array<Record<string, unknown>>;
-    const cases = latestRows.map((row) => {
-      const dec = rowToDecision(row);
-      const mReq =
-        dataset.sampleRequests.find((r) => r.caseId === dec.caseId) ??
-        dataset.scoredRequests.find((r) => r.caseId === dec.caseId);
-      const camp = campById.get(dec.campaignId);
-      return {
-        caseId: dec.caseId,
-        campaignId: dec.campaignId,
-        brand: camp?.brand ?? dec.campaignId,
-        budgetUsd: mReq?.budgetUsd ?? 0,
-        objective: mReq?.objective ?? 'cost_per_outcome',
-        secondaryMetric: mReq?.secondaryMetric ?? '',
-        secondaryOperator: mReq?.secondaryOperator ?? '<=',
-        secondaryLimitPct: mReq?.secondaryLimitPct ?? 0,
-        asOfDate: mReq?.asOf ?? '',
-        status: dec.status,
-        recommendedAllocations: dec.allocations,
-        unallocatedBudgetUsd: dec.unallocatedBudgetUsd,
-      };
-    });
-
-    const activeCaseId =
-      typeof req.query.caseId === 'string' && req.query.caseId.trim()
-        ? req.query.caseId.trim()
-        : cases[0]?.caseId ?? 'case_01';
-
-    const built = getOrBuildLatestDecision(activeCaseId);
-    const scenarios = db
-      .prepare('SELECT * FROM ws_scenarios WHERE case_id = ? ORDER BY created_at DESC')
-      .all(activeCaseId) as Array<Record<string, unknown>>;
-
-    res.json({
-      activeCaseId,
-      cases,
-      activeDetail: built
-        ? {
-            request: built.request,
-            decision: built.decision,
-            scopes: dataset.scopes.filter((s) => s.caseId === activeCaseId),
-            creatives: dataset.creatives.filter((c) => c.campaignId === built.request.campaignId && c.adSource === 'campaign'),
-            adLimits: dataset.adLimits.filter((l) =>
-              dataset.scopes.some((s) => s.caseId === activeCaseId && s.scopeId === l.scopeId),
-            ),
-          }
-        : null,
-      scenarios: scenarios.map((s) => ({
-        scenarioId: s.scenario_id,
-        caseId: s.case_id,
-        name: s.name,
-        scenarioKind: s.scenario_kind,
-        allocations: JSON.parse(String(s.allocations_json)),
-        unallocatedBudgetUsd: s.unallocated_budget_usd,
-        notes: s.notes,
-        createdAt: s.created_at,
-      })),
-    });
-  });
-
-  router.post('/budget-planner/validate', (req: Request, res: Response) => {
-    if (!dataset) {
-      res.status(503).json({ error: 'Dataset not mounted' });
-      return;
-    }
-    const body = (req.body ?? {}) as {
-      caseId?: string;
-      allocations?: WorkspaceAllocation[];
-      saveScenarioName?: string;
-      notes?: string;
-    };
-    const caseId = body.caseId ?? '';
-    const mReq =
-      dataset.sampleRequests.find((r) => r.caseId === caseId) ??
-      dataset.scoredRequests.find((r) => r.caseId === caseId);
-    if (!mReq) {
-      res.status(404).json({ error: 'Case not found' });
-      return;
-    }
-    const report = validateAllocations(mReq, body.allocations ?? [], dataset);
-    const simCfg = loadDefaultConfig();
-    const engineDecision =
-      engineCache.get(mReq.caseId) ??
-      (() => {
-        const dec = runDecisionEngine(mReq, dataset.evidenceStore);
-        engineCache.set(mReq.caseId, dec);
-        return dec;
-      })();
-
-    const evalMap = new Map<string, (typeof engineDecision.optionEvaluations)[number]>();
-    for (const ev of engineDecision.optionEvaluations) {
-      const m = ev.market.match(/\((scope_\d+)\)/);
-      const scopeKey = m ? m[1] : ev.optionId.split('__')[1] ?? ev.market;
-      evalMap.set(`${ev.adId}__${scopeKey}`, ev);
-    }
-
-    const simulatePlan = (allocList: WorkspaceAllocation[]) => {
-      let expectedOutcomes = 0;
-      let outcomeLow = 0;
-      let outcomeHigh = 0;
-      let estimatedNetValueUsd = 0;
-      let hasNetValue = false;
-
-      for (const a of allocList) {
-        if (a.allocationUsd <= 0) continue;
-        const opt = evalMap.get(`${a.adId}__${a.scopeId}`);
-        if (!opt) continue;
-        const evRes = evaluateOptionAtSpend(
-          opt,
-          a.allocationUsd,
-          mReq,
-          'risk_adjusted',
-          simCfg.optimization.riskAversionLambda,
-        );
-        const lowRes = evaluateOptionAtSpend(
-          opt,
-          a.allocationUsd,
-          mReq,
-          'robust_worst_case',
-          simCfg.optimization.riskAversionLambda,
-        );
-        const postMean = opt.outcomeRatePosterior.mean;
-        const postSd = opt.outcomeRatePosterior.sd;
-        const relSd =
-          postMean !== null && postMean > 0 && postSd !== null ? postSd / postMean : 0.25;
-        expectedOutcomes += evRes.expectedOutcomes;
-        outcomeLow += lowRes.riskAdjustedOutcomes;
-        outcomeHigh += evRes.expectedOutcomes * (1 + Math.min(1.5, 1.96 * relSd));
-        if (evRes.netValueUsd !== null) {
-          hasNetValue = true;
-          estimatedNetValueUsd += evRes.netValueUsd;
+        const camp = campById.get(r.campaignId);
+        const summary = dec.summary || r.question.slice(0, 110);
+        if (search) {
+          const hay = `${r.caseId} ${r.campaignId} ${camp?.brand ?? ''} ${summary} ${r.question}`.toLowerCase();
+          if (!hay.includes(search)) continue;
         }
+
+        const failedChecks = dec.checks.filter((c) => c.passed === false).length;
+        const pendingChecks = dec.checks.filter((c) => c.status === 'pending').length;
+
+        items.push({
+          caseId: r.caseId,
+          campaignId: r.campaignId,
+          brand: camp?.brand ?? r.clientId,
+          campaignTitle: camp?.title ?? r.campaignId,
+          datasetSplit: split,
+          question: r.question,
+          asOfDate: r.asOf,
+          decisionDeadline: r.decisionDeadline,
+          budgetUsd: r.budgetUsd,
+          objective: r.objective,
+          successEvent: r.successEvent,
+          secondaryMetric: r.secondaryMetric,
+          secondaryOperator: r.secondaryOperator,
+          secondaryLimitPct: r.secondaryLimitPct,
+          decisionId: dec.decisionId ?? null,
+          versionNumber: dec.versionNumber ?? 1,
+          status,
+          category,
+          summary,
+          unallocatedBudgetUsd: dec.unallocatedBudgetUsd,
+          evidenceCount: dec.evidenceRefs.length,
+          constraintStatus: failedChecks > 0 ? 'violation' : pendingChecks > 0 ? 'pending' : 'compliant',
+        });
+        if (items.length >= limit) break;
       }
 
-      return {
-        expectedOutcomes: Math.round(expectedOutcomes * 100) / 100,
-        outcomeLow: Math.round(outcomeLow * 100) / 100,
-        outcomeHigh: Math.round(outcomeHigh * 100) / 100,
-        estimatedNetValueUsd: hasNetValue ? Math.round(estimatedNetValueUsd * 100) / 100 : null,
-      };
-    };
+      res.json({ decisions: items });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to list decisions') });
+    }
+  });
 
-    const baselineRecommendedAllocs: WorkspaceAllocation[] = engineDecision.allocations.map((a) => {
-      const m = a.market.match(/\((scope_\d+)\)/);
-      const scopeId = m ? m[1] : a.optionId.split('__')[1] ?? '';
-      return { adId: a.adId, scopeId, allocationUsd: a.allocatedUsd };
-    });
-    const customSim = simulatePlan(body.allocations ?? []);
-    const baseSim = simulatePlan(baselineRecommendedAllocs);
+  router.get('/decisions/:caseId', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!SAFE_ID_REGEX.test(req.params.caseId)) {
+        res.status(400).json({ error: 'Invalid caseId parameter.' });
+        return;
+      }
+      const mReq = findRequestByCaseId(req.params.caseId);
+      if (!mReq || !dataset) {
+        res.status(404).json({ error: 'Decision case not found' });
+        return;
+      }
+      if (!principalAllowsCampaign(req.principal, mReq.campaignId, mReq.clientId)) {
+        res.status(403).json({ error: 'Forbidden: client scope does not permit access to this decision.' });
+        return;
+      }
 
-    if (report.valid && body.saveScenarioName?.trim()) {
-      const sid = `scn_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-      const scnNow = new Date().toISOString();
-      db.prepare(
-        `INSERT INTO ws_scenarios (scenario_id, case_id, name, scenario_kind, allocations_json, unallocated_budget_usd, notes, created_at)
-         VALUES (?, ?, ?, 'hypothetical', ?, ?, ?, ?)`,
-      ).run(
-        sid,
-        caseId,
-        body.saveScenarioName.trim(),
-        JSON.stringify(body.allocations ?? []),
-        report.unallocatedBudgetUsd,
-        body.notes ?? null,
-        scnNow,
+      const dbScope = dbScopeFor(req);
+      const built = await getOrBuildLatestDecision(dbScope, req.params.caseId);
+      if (!built) {
+        res.status(404).json({ error: 'Decision case not found' });
+        return;
+      }
+      const { request, decision } = built;
+      const campaign = dataset.campaigns.find((c) => c.campaignId === request.campaignId);
+      const scopes = dataset.scopes.filter((s) => s.caseId === request.caseId);
+      const scopeIds = new Set(scopes.map((s) => s.scopeId));
+      const creatives = dataset.creatives
+        .filter((c) => c.campaignId === request.campaignId)
+        .map((c) => ({ ...c, mediaUrls: c.mediaPaths.map((p) => `/api/v1/${p}`) }));
+
+      const deliveries = dataset.deliveries.filter(
+        (d) => scopeIds.has(d.scopeId) && d.deliveryDate <= request.asOf,
       );
-      void supabaseBridge.syncScenario({
-        scenarioId: sid,
-        caseId,
-        name: body.saveScenarioName.trim(),
-        scenarioKind: 'hypothetical',
-        allocations: body.allocations ?? [],
-        unallocatedBudgetUsd: report.unallocatedBudgetUsd,
-        notes: body.notes ?? null,
-        createdAt: scnNow,
+      const comparablePerformance = deliveries.map((d) => {
+        const s = scopes.find((sc) => sc.scopeId === d.scopeId);
+        const out =
+          dataset.outcomes.find(
+            (o) =>
+              o.deliveryId === d.deliveryId &&
+              o.stage === 'outcome' &&
+              o.reportedOn <= request.asOf &&
+              o.event === request.successEvent,
+          ) ??
+          dataset.outcomes.find(
+            (o) => o.deliveryId === d.deliveryId && o.stage === 'outcome' && o.reportedOn <= request.asOf,
+          );
+        const sec = dataset.secondaries.find(
+          (sr) => sr.deliveryId === d.deliveryId && sr.reportedOn <= request.asOf,
+        );
+        const adLim = dataset.adLimits.find(
+          (l) => l.adId === d.adId && l.scopeId === d.scopeId && l.effectiveOn <= request.asOf,
+        );
+        const secRate =
+          sec && sec.numerator !== null && sec.denominator !== null && sec.denominator > 0 && !sec.settlesOn
+            ? Math.round((sec.numerator / sec.denominator) * 10000) / 100
+            : null;
+        return {
+          deliveryId: d.deliveryId,
+          adId: d.adId,
+          scopeId: d.scopeId,
+          country: s?.country ?? '',
+          region: s?.region ?? null,
+          platform: s?.platform ?? '',
+          channel: s?.channel ?? '',
+          eligible: s?.eligible ?? null,
+          scopeMaxSpendUsd: s?.maxSpendUsd ?? null,
+          adMaxSpendUsd: adLim?.maxSpendUsd ?? null,
+          deliveryDate: d.deliveryDate,
+          impressions: d.impressions,
+          clicks: d.clicks,
+          spendUsd: d.spendUsd,
+          outcomesCount: out?.count ?? null,
+          costPerOutcomeUsd: out?.count && out.count > 0 ? Math.round((d.spendUsd / out.count) * 100) / 100 : null,
+          secondaryRatePct: secRate,
+          secondaryNumerator: sec?.numerator ?? null,
+          secondaryDenominator: sec?.denominator ?? null,
+          secondaryStatus: sec?.settlesOn ? 'pending' : secRate !== null ? 'confirmed' : 'unavailable',
+          secondarySettlesOn: sec?.settlesOn ?? null,
+        };
       });
+
+      const delIds = new Set(deliveries.map((d) => d.deliveryId));
+      const videoSegments = dataset.videoSegments.filter((v) => delIds.has(v.deliveryId));
+      const abTests = dataset.abTests.filter((t) => delIds.has(t.deliveryId));
+
+      const [auditTrail, versions, outcomes] = await Promise.all([
+        repo.listAuditTrailForCase(dbScope, request.caseId),
+        repo.listDecisionVersions(dbScope, request.caseId),
+        repo.listOutcomesForCase(dbScope, request.caseId),
+      ]);
+
+      res.json({
+        request: {
+          ...request,
+          brand: campaign?.brand ?? request.clientId,
+          campaignTitle: campaign?.title ?? request.campaignId,
+          qualifyingOutcomeDefinition: campaign?.qualifyingOutcomeDefinition ?? '',
+        },
+        decision,
+        scopes,
+        creatives,
+        comparablePerformance,
+        videoSegments,
+        abTests,
+        versions,
+        auditTrail: auditTrail.map((a) => ({
+          auditId: a.auditId,
+          decisionId: a.decisionId,
+          versionNumber: a.versionNumber,
+          fromStatus: a.fromStatus,
+          toStatus: a.toStatus,
+          actor: a.actor,
+          actorRole: a.actorRole,
+          eventType: a.eventType,
+          reasonCode: a.reasonCode,
+          reasonText: a.reasonText,
+          createdAt: a.createdAt,
+        })),
+        actualOutcomes: outcomes.map((o) => ({
+          outcomeId: o.outcomeId,
+          decisionId: o.decisionId,
+          observedSpendUsd: o.observedSpendUsd,
+          qualifyingOutcomes: o.qualifyingOutcomes,
+          observedPrimaryValue: o.observedPrimaryValue,
+          observedSecondaryPct: o.observedSecondaryPct,
+          metSecondaryLimit: o.metSecondaryLimit,
+          windowStart: o.windowStart,
+          windowEnd: o.windowEnd,
+          notes: o.notes,
+          recordedAt: o.recordedAt,
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to load decision detail') });
     }
-    res.json({
-      ...report,
-      simulation: {
-        ...customSim,
-        deltaOutcomesVsRecommended:
-          Math.round((customSim.expectedOutcomes - baseSim.expectedOutcomes) * 100) / 100,
-        baselineExpectedOutcomes: baseSim.expectedOutcomes,
-        epistemicStatus: 'modeled_estimate' as const,
-        disclaimer:
-          'Modeled estimate derived from historical delivery rates and Bayesian uncertainty — not a causal guarantee.',
-      },
-    });
   });
 
-  router.get('/decisions/:caseId/replay', (req: Request, res: Response) => {
-    const built = getOrBuildLatestDecision(req.params.caseId);
-    if (!built || !dataset) {
-      res.status(404).json({ error: 'Decision case not found' });
-      return;
-    }
-    const { request, decision } = built;
-    const replayed = runDecisionEngine(request, dataset.evidenceStore);
-    const engineAllocatedUsd = Math.round(replayed.totalAllocatedUsd * 100) / 100;
-    const storedAllocatedUsd = Math.round(
-      decision.allocations.reduce((s, a) => s + a.allocationUsd, 0) * 100,
-    ) / 100;
+  router.get(
+    '/decisions/:caseId/evidence',
+    authMw.requireReadAuthIfStrict,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!SAFE_ID_REGEX.test(req.params.caseId)) {
+          res.status(400).json({ error: 'Invalid caseId parameter.' });
+          return;
+        }
+        const mReq = findRequestByCaseId(req.params.caseId);
+        if (!mReq || !dataset) {
+          res.status(404).json({ error: 'Decision case not found' });
+          return;
+        }
+        if (!principalAllowsCampaign(req.principal, mReq.campaignId, mReq.clientId)) {
+          res.status(403).json({ error: 'Forbidden: client scope does not permit access to this evidence.' });
+          return;
+        }
+        const dbScope = dbScopeFor(req);
+        const built = await getOrBuildLatestDecision(dbScope, req.params.caseId);
+        if (!built) {
+          res.status(404).json({ error: 'Decision case not found' });
+          return;
+        }
+        const snapshot = await repo.getEvidenceSnapshot(dbScope, built.decision.decisionId);
+        res.json({
+          caseId: built.request.caseId,
+          decisionId: built.decision.decisionId,
+          versionNumber: built.decision.versionNumber,
+          snapshotHash: built.decision.snapshotHash,
+          evidenceRefs: built.decision.evidenceRefs,
+          checks: built.decision.checks,
+          immutableSnapshot: snapshot,
+        });
+      } catch (err) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to load decision evidence') });
+      }
+    },
+  );
 
-    res.json({
-      caseId: request.caseId,
-      storedVersion: decision.versionNumber,
-      storedSnapshotHash: decision.snapshotHash,
-      replayDecisionHash: replayed.reproducibility.decisionHash,
-      storedAllocatedUsd,
-      storedUnallocatedUsd: decision.unallocatedBudgetUsd,
-      replayedAllocatedUsd: engineAllocatedUsd,
-      replayedUnallocatedUsd: replayed.unallocatedUsd,
-      replayedAuditPassed:
-        replayed.independentAudit
-          ? replayed.independentAudit.auditVerdict === 'approved'
-          : replayed.independentValidation.passed,
-      replayedAuditSummary: replayed.independentAudit
-        ? `${replayed.independentAudit.auditVerdict} (${replayed.independentAudit.passedCheckCount}/${replayed.independentAudit.totalChecks} checks)`
-        : replayed.independentValidation.passed
-          ? 'Passed independent validation'
-          : 'Failed independent validation',
-      exactMatchWithEngineV2:
-        Math.abs(storedAllocatedUsd - engineAllocatedUsd) <= 0.02 &&
-        Math.abs(decision.unallocatedBudgetUsd - replayed.unallocatedUsd) <= 0.02,
-      replayedAt: new Date().toISOString(),
-    });
+  // --- DECISION REVIEW, APPROVE, REJECT, IMPLEMENT & OUTCOME MUTATIONS ---
+
+  async function handleReviewAction(
+    req: AuthenticatedRequest,
+    res: Response,
+    forcedAction?: 'approved' | 'rejected',
+  ): Promise<void> {
+    try {
+      if (!SAFE_ID_REGEX.test(req.params.caseId)) {
+        res.status(400).json({ error: 'Invalid caseId parameter.' });
+        return;
+      }
+      const mReq = findRequestByCaseId(req.params.caseId);
+      if (!mReq || !dataset) {
+        res.status(404).json({ error: 'Decision case not found' });
+        return;
+      }
+      if (!principalAllowsCampaign(req.principal, mReq.campaignId, mReq.clientId)) {
+        await logSecurityEvent(req, {
+          action: 'unauthorized_cross_client_mutation',
+          resourceType: 'decision',
+          resourceId: req.params.caseId,
+          clientId: mReq.clientId,
+          statusCode: 403,
+        });
+        res.status(403).json({ error: 'Forbidden: client scope does not permit mutating this decision.' });
+        return;
+      }
+
+      const checked = validateObjectBody(req.body ?? {}, [
+        'action',
+        'reasonCode',
+        'reasonText',
+        'reviewer',
+        'allocations',
+      ]);
+      if (!checked.ok) {
+        res.status(400).json({ error: checked.error });
+        return;
+      }
+
+      const routeKey = `POST:/api/v1/decisions/${req.params.caseId}/${forcedAction ?? 'review'}`;
+      const idem = await checkOrReplayIdempotency({ repo, req, res, routeKey });
+      if (idem.handled) return;
+
+      const dbScope = dbScopeFor(req);
+      const built = await getOrBuildLatestDecision(dbScope, req.params.caseId);
+      if (!built) {
+        res.status(404).json({ error: 'Decision case not found' });
+        return;
+      }
+      const { request, decision } = built;
+
+      const body = checked.data as {
+        action?: LifecycleStatus;
+        reasonCode?: string;
+        reasonText?: string;
+        reviewer?: string;
+        allocations?: WorkspaceAllocation[];
+      };
+      const action = forcedAction ?? body.action;
+      if (!action || !['approved', 'rejected', 'modified'].includes(action)) {
+        res.status(400).json({ error: 'action must be approved, rejected, or modified' });
+        return;
+      }
+      if (!VALID_TRANSITIONS[decision.status].includes(action)) {
+        res.status(400).json({ error: `Cannot transition decision from ${decision.status} to ${action}` });
+        return;
+      }
+      if (action === 'rejected' && !body.reasonText?.trim() && !body.reasonCode?.trim()) {
+        res.status(400).json({ error: 'Please provide a rejection reason before rejecting a recommendation.' });
+        return;
+      }
+
+      const nextAllocs = body.allocations ?? decision.allocations;
+      const validation = validateAllocations(request, nextAllocs, dataset);
+      if (body.allocations && !validation.valid) {
+        const msg = validation.checks
+          .filter((c) => c.passed !== true)
+          .map((c) => c.detail)
+          .join('; ');
+        res.status(400).json({ error: `Hard constraint violation: ${msg}`, checks: validation.checks });
+        return;
+      }
+
+      const brand = dataset.campaigns.find((c) => c.campaignId === request.campaignId)?.brand ?? request.clientId;
+      const now = new Date().toISOString();
+      const nextRec: DecisionVersionRecord = {
+        ...decision,
+        decisionId: `dec_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        versionNumber: decision.versionNumber + 1,
+        parentDecisionId: decision.decisionId,
+        allocatedBudgetUsd: body.allocations ? validation.totalAllocatedUsd : decision.allocatedBudgetUsd,
+        unallocatedBudgetUsd: body.allocations ? validation.unallocatedBudgetUsd : decision.unallocatedBudgetUsd,
+        idempotencyKey: idem.idempotencyKey,
+        status: action,
+        allocations: nextAllocs,
+        checks: body.allocations ? validation.checks : decision.checks,
+        createdAt: now,
+      };
+
+      const eventType =
+        action === 'approved'
+          ? 'decision_approved'
+          : action === 'rejected'
+            ? 'decision_rejected'
+            : 'decision_modified';
+
+      await repo.createDecisionVersionAtomic(dbScope, {
+        decision: nextRec,
+        expectedParentVersion: decision.versionNumber,
+        audit: {
+          tenantId: dbScope.tenantId,
+          clientId: request.clientId,
+          decisionId: nextRec.decisionId,
+          caseId: nextRec.caseId,
+          campaignId: nextRec.campaignId,
+          brand,
+          versionNumber: nextRec.versionNumber,
+          fromStatus: decision.status,
+          toStatus: action,
+          actor: body.reviewer?.trim() || req.principal!.actorId,
+          actorRole: req.principal!.role,
+          eventType,
+          reasonCode: body.reasonCode?.trim()?.slice(0, 80) || null,
+          reasonText: body.reasonText?.trim()?.slice(0, 500) || null,
+          createdAt: now,
+        },
+        evidenceSnapshot: buildEvidenceSnapshotPayload(nextRec, request),
+      });
+
+      const responseBody = { ok: true, decision: nextRec };
+      await idem.saveResult(200, responseBody);
+      await logSecurityEvent(req, {
+        action: eventType,
+        resourceType: 'decision',
+        resourceId: nextRec.decisionId,
+        clientId: request.clientId,
+        statusCode: 200,
+        idempotencyKey: idem.idempotencyKey,
+        detail: { caseId: request.caseId, versionNumber: nextRec.versionNumber },
+      });
+
+      res.json(responseBody);
+    } catch (err) {
+      if (err instanceof ConcurrencyConflictError) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
+      if (err instanceof FinancialInvariantError) {
+        res.status(422).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to process decision review') });
+    }
+  }
+
+  router.post(
+    '/decisions/:caseId/review',
+    authMw.requireAuth,
+    authMw.requireRole('approver'),
+    mutationLimiter,
+    (req: AuthenticatedRequest, res: Response) => {
+      void handleReviewAction(req, res);
+    },
+  );
+
+  router.post(
+    '/decisions/:caseId/approve',
+    authMw.requireAuth,
+    authMw.requireRole('approver'),
+    mutationLimiter,
+    (req: AuthenticatedRequest, res: Response) => {
+      void handleReviewAction(req, res, 'approved');
+    },
+  );
+
+  router.post(
+    '/decisions/:caseId/reject',
+    authMw.requireAuth,
+    authMw.requireRole('approver'),
+    mutationLimiter,
+    (req: AuthenticatedRequest, res: Response) => {
+      void handleReviewAction(req, res, 'rejected');
+    },
+  );
+
+  router.post(
+    '/decisions/:caseId/implement',
+    authMw.requireAuth,
+    authMw.requireRole('approver'),
+    mutationLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!SAFE_ID_REGEX.test(req.params.caseId)) {
+          res.status(400).json({ error: 'Invalid caseId parameter.' });
+          return;
+        }
+        const mReq = findRequestByCaseId(req.params.caseId);
+        if (!mReq || !dataset) {
+          res.status(404).json({ error: 'Decision case not found' });
+          return;
+        }
+        if (!principalAllowsCampaign(req.principal, mReq.campaignId, mReq.clientId)) {
+          res.status(403).json({ error: 'Forbidden: client scope does not permit implementing this decision.' });
+          return;
+        }
+
+        const idem = await checkOrReplayIdempotency({
+          repo,
+          req,
+          res,
+          routeKey: `POST:/api/v1/decisions/${req.params.caseId}/implement`,
+        });
+        if (idem.handled) return;
+
+        const dbScope = dbScopeFor(req);
+        const built = await getOrBuildLatestDecision(dbScope, req.params.caseId);
+        if (!built) {
+          res.status(404).json({ error: 'Decision case not found' });
+          return;
+        }
+        const { request, decision } = built;
+        if (!VALID_TRANSITIONS[decision.status].includes('implemented')) {
+          res.status(400).json({
+            error: `Approve or finalize allocations before marking implemented (current: ${decision.status}).`,
+          });
+          return;
+        }
+        const brand = dataset.campaigns.find((c) => c.campaignId === request.campaignId)?.brand ?? request.clientId;
+        const now = new Date().toISOString();
+        const nextRec: DecisionVersionRecord = {
+          ...decision,
+          decisionId: `dec_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+          versionNumber: decision.versionNumber + 1,
+          parentDecisionId: decision.decisionId,
+          idempotencyKey: idem.idempotencyKey,
+          status: 'implemented',
+          createdAt: now,
+        };
+        await repo.createDecisionVersionAtomic(dbScope, {
+          decision: nextRec,
+          expectedParentVersion: decision.versionNumber,
+          audit: {
+            tenantId: dbScope.tenantId,
+            clientId: request.clientId,
+            decisionId: nextRec.decisionId,
+            caseId: nextRec.caseId,
+            campaignId: nextRec.campaignId,
+            brand,
+            versionNumber: nextRec.versionNumber,
+            fromStatus: decision.status,
+            toStatus: 'implemented',
+            actor: req.principal!.actorId,
+            actorRole: req.principal!.role,
+            eventType: 'budget_change_confirmed',
+            reasonCode: 'budget_confirmed',
+            reasonText: `Confirmed $${(request.budgetUsd - nextRec.unallocatedBudgetUsd).toFixed(2)} allocation`,
+            createdAt: now,
+          },
+        });
+
+        const responseBody = { ok: true, decision: nextRec };
+        await idem.saveResult(200, responseBody);
+        await logSecurityEvent(req, {
+          action: 'decision_implemented',
+          resourceType: 'decision',
+          resourceId: nextRec.decisionId,
+          clientId: request.clientId,
+          statusCode: 200,
+          idempotencyKey: idem.idempotencyKey,
+        });
+        res.json(responseBody);
+      } catch (err) {
+        if (err instanceof ConcurrencyConflictError) {
+          res.status(409).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to confirm implementation') });
+      }
+    },
+  );
+
+  router.post(
+    '/decisions/:caseId/outcome',
+    authMw.requireAuth,
+    authMw.requireRole('analyst'),
+    mutationLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!SAFE_ID_REGEX.test(req.params.caseId)) {
+          res.status(400).json({ error: 'Invalid caseId parameter.' });
+          return;
+        }
+        const mReq = findRequestByCaseId(req.params.caseId);
+        if (!mReq || !dataset) {
+          res.status(404).json({ error: 'Decision case not found' });
+          return;
+        }
+        if (!principalAllowsCampaign(req.principal, mReq.campaignId, mReq.clientId)) {
+          res.status(403).json({ error: 'Forbidden: client scope does not permit recording outcomes here.' });
+          return;
+        }
+
+        const checked = validateObjectBody(req.body, [
+          'observedSpendUsd',
+          'qualifyingOutcomes',
+          'observedPrimaryValue',
+          'observedSecondaryPct',
+          'windowStart',
+          'windowEnd',
+          'notes',
+        ]);
+        if (!checked.ok) {
+          res.status(400).json({ error: checked.error });
+          return;
+        }
+
+        const idem = await checkOrReplayIdempotency({
+          repo,
+          req,
+          res,
+          routeKey: `POST:/api/v1/decisions/${req.params.caseId}/outcome`,
+        });
+        if (idem.handled) return;
+
+        const dbScope = dbScopeFor(req);
+        const built = await getOrBuildLatestDecision(dbScope, req.params.caseId);
+        if (!built) {
+          res.status(404).json({ error: 'Decision case not found' });
+          return;
+        }
+        const { request, decision } = built;
+        if (!VALID_TRANSITIONS[decision.status].includes('outcome_recorded')) {
+          res.status(400).json({
+            error: `Confirm budget implementation before recording outcome (current: ${decision.status}).`,
+          });
+          return;
+        }
+
+        const body = checked.data as {
+          observedSpendUsd?: number;
+          qualifyingOutcomes?: number;
+          observedPrimaryValue?: number | null;
+          observedSecondaryPct?: number | null;
+          windowStart?: string;
+          windowEnd?: string;
+          notes?: string;
+        };
+        if (
+          typeof body.observedSpendUsd !== 'number' ||
+          !Number.isFinite(body.observedSpendUsd) ||
+          body.observedSpendUsd < 0 ||
+          typeof body.qualifyingOutcomes !== 'number' ||
+          !Number.isInteger(body.qualifyingOutcomes) ||
+          body.qualifyingOutcomes < 0
+        ) {
+          res.status(400).json({
+            error: 'observedSpendUsd (nonnegative number) and qualifyingOutcomes (nonnegative integer) are required.',
+          });
+          return;
+        }
+        const windowStart = body.windowStart ?? request.asOf;
+        const windowEnd = body.windowEnd ?? request.decisionDeadline;
+        if (!ISO_DATE_RE.test(windowStart) || !ISO_DATE_RE.test(windowEnd) || windowStart > windowEnd) {
+          res.status(400).json({ error: 'windowStart and windowEnd must be valid YYYY-MM-DD dates with windowStart <= windowEnd.' });
+          return;
+        }
+
+        const metLimit =
+          typeof body.observedSecondaryPct === 'number'
+            ? request.secondaryOperator === '<='
+              ? body.observedSecondaryPct <= request.secondaryLimitPct
+              : body.observedSecondaryPct >= request.secondaryLimitPct
+            : null;
+
+        const now = new Date().toISOString();
+        const brand = dataset.campaigns.find((c) => c.campaignId === request.campaignId)?.brand ?? request.clientId;
+        const nextRec: DecisionVersionRecord = {
+          ...decision,
+          decisionId: `dec_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+          versionNumber: decision.versionNumber + 1,
+          parentDecisionId: decision.decisionId,
+          idempotencyKey: idem.idempotencyKey,
+          status: 'outcome_recorded',
+          createdAt: now,
+        };
+
+        const committed = await repo.recordOutcomeAtomic(dbScope, {
+          decision: nextRec,
+          expectedParentVersion: decision.versionNumber,
+          audit: {
+            tenantId: dbScope.tenantId,
+            clientId: request.clientId,
+            decisionId: nextRec.decisionId,
+            caseId: nextRec.caseId,
+            campaignId: nextRec.campaignId,
+            brand,
+            versionNumber: nextRec.versionNumber,
+            fromStatus: decision.status,
+            toStatus: 'outcome_recorded',
+            actor: req.principal!.actorId,
+            actorRole: req.principal!.role,
+            eventType: 'outcome_recorded',
+            reasonCode: 'actual_outcome',
+            reasonText:
+              body.notes?.trim()?.slice(0, 500) ||
+              `${body.qualifyingOutcomes} qualifying outcomes observed on $${body.observedSpendUsd}`,
+            createdAt: now,
+          },
+          outcome: {
+            tenantId: dbScope.tenantId,
+            clientId: request.clientId,
+            campaignId: request.campaignId,
+            decisionId: nextRec.decisionId,
+            caseId: request.caseId,
+            observedSpendUsd: body.observedSpendUsd,
+            qualifyingOutcomes: body.qualifyingOutcomes,
+            observedPrimaryValue: body.observedPrimaryValue ?? null,
+            observedSecondaryPct: body.observedSecondaryPct ?? null,
+            metSecondaryLimit: metLimit,
+            windowStart,
+            windowEnd,
+            notes: body.notes?.trim()?.slice(0, 500) ?? null,
+            recordedBy: req.principal!.actorId,
+            recordedAt: now,
+          },
+        });
+
+        if (memoryStore.get(request.caseId)) {
+          memoryStore.recordPostDecisionOutcome(request.caseId, {
+            recordedAt: now,
+            settledAt: windowEnd,
+            accepted: true,
+            implementedBudgetUsd: body.observedSpendUsd,
+            observedOutcomes: body.qualifyingOutcomes,
+            observedSecondaryRatePct: body.observedSecondaryPct ?? null,
+            randomizedHoldoutVerified: false,
+            notes: body.notes,
+          });
+        }
+
+        const responseBody = { ok: true, decision: committed.decision, outcomeId: committed.outcomeId };
+        await idem.saveResult(200, responseBody);
+        await logSecurityEvent(req, {
+          action: 'outcome_recorded',
+          resourceType: 'outcome',
+          resourceId: committed.outcomeId,
+          clientId: request.clientId,
+          statusCode: 200,
+          idempotencyKey: idem.idempotencyKey,
+        });
+        res.json(responseBody);
+      } catch (err) {
+        if (err instanceof ConcurrencyConflictError) {
+          res.status(409).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to record outcome') });
+      }
+    },
+  );
+
+  // --- BUDGET PLANNER, REPLAY, EVIDENCE & HISTORY ---
+
+  router.get('/budget-planner', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!dataset) {
+        res.status(503).json({ error: 'Dataset not mounted' });
+        return;
+      }
+      const dbScope = dbScopeFor(req);
+      const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
+      const latestMap = await repo.getLatestDecisionsMap(dbScope);
+      const latestList = Array.from(latestMap.values())
+        .filter((dec) => principalAllowsCampaign(req.principal, dec.campaignId, dec.clientId))
+        .sort((a, b) => a.caseId.localeCompare(b.caseId))
+        .slice(0, 60);
+
+      const cases = latestList.map((dec) => {
+        const mReq = findRequestByCaseId(dec.caseId);
+        const camp = campById.get(dec.campaignId);
+        return {
+          caseId: dec.caseId,
+          campaignId: dec.campaignId,
+          brand: camp?.brand ?? dec.campaignId,
+          budgetUsd: mReq?.budgetUsd ?? dec.requestBudgetUsd,
+          objective: mReq?.objective ?? 'cost_per_outcome',
+          secondaryMetric: mReq?.secondaryMetric ?? '',
+          secondaryOperator: mReq?.secondaryOperator ?? '<=',
+          secondaryLimitPct: mReq?.secondaryLimitPct ?? 0,
+          asOfDate: mReq?.asOf ?? '',
+          status: dec.status,
+          recommendedAllocations: dec.allocations,
+          unallocatedBudgetUsd: dec.unallocatedBudgetUsd,
+        };
+      });
+
+      const activeCaseId =
+        typeof req.query.caseId === 'string' && req.query.caseId.trim()
+          ? req.query.caseId.trim()
+          : cases[0]?.caseId ?? 'case_01';
+
+      if (!SAFE_ID_REGEX.test(activeCaseId)) {
+        res.status(400).json({ error: 'Invalid caseId query parameter.' });
+        return;
+      }
+      const activeReq = findRequestByCaseId(activeCaseId);
+      if (activeReq && !principalAllowsCampaign(req.principal, activeReq.campaignId, activeReq.clientId)) {
+        res.status(403).json({ error: 'Forbidden: client scope does not permit access to this case.' });
+        return;
+      }
+
+      const built = await getOrBuildLatestDecision(dbScope, activeCaseId);
+      const scenarios = await repo.listScenariosForCase(dbScope, activeCaseId);
+
+      res.json({
+        activeCaseId,
+        cases,
+        activeDetail: built
+          ? {
+              request: {
+                ...built.request,
+                brand: campById.get(built.request.campaignId)?.brand ?? built.request.clientId,
+                campaignTitle: campById.get(built.request.campaignId)?.title ?? built.request.campaignId,
+              },
+              decision: built.decision,
+              scopes: dataset.scopes.filter((s) => s.caseId === activeCaseId),
+              creatives: dataset.creatives.filter(
+                (c) => c.campaignId === built.request.campaignId && c.adSource === 'campaign',
+              ),
+              adLimits: dataset.adLimits.filter((l) =>
+                dataset.scopes.some((s) => s.caseId === activeCaseId && s.scopeId === l.scopeId),
+              ),
+            }
+          : null,
+        scenarios,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to load budget planner') });
+    }
   });
 
-  router.get('/evidence', (req: Request, res: Response) => {
+  router.post(
+    '/budget-planner/validate',
+    authMw.requireReadAuthIfStrict,
+    mutationLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!dataset) {
+          res.status(503).json({ error: 'Dataset not mounted' });
+          return;
+        }
+        const checked = validateObjectBody(req.body, [
+          'caseId',
+          'allocations',
+          'saveScenarioName',
+          'notes',
+        ]);
+        if (!checked.ok) {
+          res.status(400).json({ error: checked.error });
+          return;
+        }
+        const body = checked.data as {
+          caseId?: string;
+          allocations?: WorkspaceAllocation[];
+          saveScenarioName?: string;
+          notes?: string;
+        };
+        const caseId = typeof body.caseId === 'string' ? body.caseId.trim() : '';
+        if (!SAFE_ID_REGEX.test(caseId)) {
+          res.status(400).json({ error: 'Invalid caseId.' });
+          return;
+        }
+        const mReq = findRequestByCaseId(caseId);
+        if (!mReq) {
+          res.status(404).json({ error: 'Case not found' });
+          return;
+        }
+        if (!principalAllowsCampaign(req.principal, mReq.campaignId, mReq.clientId)) {
+          res.status(403).json({ error: 'Forbidden: client scope does not permit access to this case.' });
+          return;
+        }
+
+        const wantsToSave = typeof body.saveScenarioName === 'string' && body.saveScenarioName.trim().length > 0;
+        if (wantsToSave) {
+          if (!req.principal) {
+            res.status(401).json({ error: 'Authentication required to save a budget scenario.' });
+            return;
+          }
+          if (!hasMinimumRole(req.principal, 'analyst')) {
+            res.status(403).json({ error: 'Forbidden: analyst role or higher is required to save scenarios.' });
+            return;
+          }
+        }
+
+        const allocs = Array.isArray(body.allocations) ? body.allocations : [];
+        const report = validateAllocations(mReq, allocs, dataset);
+        const simCfg = loadDefaultConfig();
+        const engineDecision =
+          engineCache.get(mReq.caseId) ??
+          (() => {
+            const caseStore = buildCaseEvidenceStore(dataset, mReq);
+            const dec = runDecisionEngine(mReq, caseStore, {
+              statistics: { ...simCfg.statistics, stalenessMaxDays: 90 },
+            });
+            engineCache.set(mReq.caseId, dec);
+            return dec;
+          })();
+
+        const evalMap = new Map<string, (typeof engineDecision.optionEvaluations)[number]>();
+        for (const ev of engineDecision.optionEvaluations) {
+          const m = ev.market.match(/\((scope_\d+)\)/);
+          const scopeKey = m ? m[1] : ev.optionId.split('__')[1] ?? ev.market;
+          evalMap.set(`${ev.adId}__${scopeKey}`, ev);
+        }
+
+        const simulatePlan = (allocList: WorkspaceAllocation[]) => {
+          let expectedOutcomes = 0;
+          let outcomeLow = 0;
+          let outcomeHigh = 0;
+          let estimatedNetValueUsd = 0;
+          let hasNetValue = false;
+
+          for (const a of allocList) {
+            if (a.allocationUsd <= 0) continue;
+            const opt = evalMap.get(`${a.adId}__${a.scopeId}`);
+            if (!opt) continue;
+            const evRes = evaluateOptionAtSpend(
+              opt,
+              a.allocationUsd,
+              mReq,
+              'risk_adjusted',
+              simCfg.optimization.riskAversionLambda,
+            );
+            const lowRes = evaluateOptionAtSpend(
+              opt,
+              a.allocationUsd,
+              mReq,
+              'robust_worst_case',
+              simCfg.optimization.riskAversionLambda,
+            );
+            const postMean = opt.outcomeRatePosterior.mean;
+            const postSd = opt.outcomeRatePosterior.sd;
+            const relSd =
+              postMean !== null && postMean > 0 && postSd !== null ? postSd / postMean : 0.25;
+            expectedOutcomes += evRes.expectedOutcomes;
+            outcomeLow += lowRes.riskAdjustedOutcomes;
+            outcomeHigh += evRes.expectedOutcomes * (1 + Math.min(1.5, 1.96 * relSd));
+            if (evRes.netValueUsd !== null) {
+              hasNetValue = true;
+              estimatedNetValueUsd += evRes.netValueUsd;
+            }
+          }
+
+          return {
+            expectedOutcomes: Math.round(expectedOutcomes * 100) / 100,
+            outcomeLow: Math.round(outcomeLow * 100) / 100,
+            outcomeHigh: Math.round(outcomeHigh * 100) / 100,
+            estimatedNetValueUsd: hasNetValue ? Math.round(estimatedNetValueUsd * 100) / 100 : null,
+          };
+        };
+
+        const baselineRecommendedAllocs: WorkspaceAllocation[] = engineDecision.allocations.map((a) => {
+          const m = a.market.match(/\((scope_\d+)\)/);
+          const scopeId = m ? m[1] : a.optionId.split('__')[1] ?? '';
+          return { adId: a.adId, scopeId, allocationUsd: a.allocatedUsd };
+        });
+        const customSim = simulatePlan(allocs);
+        const baseSim = simulatePlan(baselineRecommendedAllocs);
+
+        let savedScenarioId: string | null = null;
+        if (report.valid && wantsToSave && req.principal) {
+          savedScenarioId = `scn_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+          const scnNow = new Date().toISOString();
+          await repo.saveScenario(dbScopeFor(req), {
+            scenarioId: savedScenarioId,
+            tenantId: req.principal.tenantId,
+            clientId: mReq.clientId,
+            campaignId: mReq.campaignId,
+            caseId,
+            name: body.saveScenarioName!.trim().slice(0, 120),
+            scenarioKind: 'hypothetical',
+            allocations: allocs,
+            unallocatedBudgetUsd: report.unallocatedBudgetUsd,
+            notes: body.notes?.trim()?.slice(0, 500) ?? null,
+            createdBy: req.principal.actorId,
+            createdAt: scnNow,
+          });
+          await logSecurityEvent(req, {
+            action: 'scenario_saved',
+            resourceType: 'scenario',
+            resourceId: savedScenarioId,
+            clientId: mReq.clientId,
+            statusCode: 200,
+          });
+        }
+
+        res.json({
+          ...report,
+          savedScenarioId,
+          simulation: {
+            ...customSim,
+            deltaOutcomesVsRecommended:
+              Math.round((customSim.expectedOutcomes - baseSim.expectedOutcomes) * 100) / 100,
+            baselineExpectedOutcomes: baseSim.expectedOutcomes,
+            epistemicStatus: 'modeled_estimate' as const,
+            disclaimer:
+              'Modeled estimate derived from historical delivery rates and Bayesian uncertainty — not a causal guarantee.',
+          },
+        });
+      } catch (err) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Budget simulation failed') });
+      }
+    },
+  );
+
+  router.get(
+    '/decisions/:caseId/replay',
+    authMw.requireReadAuthIfStrict,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!SAFE_ID_REGEX.test(req.params.caseId)) {
+          res.status(400).json({ error: 'Invalid caseId parameter.' });
+          return;
+        }
+        const mReq = findRequestByCaseId(req.params.caseId);
+        if (!mReq || !dataset) {
+          res.status(404).json({ error: 'Decision case not found' });
+          return;
+        }
+        if (!principalAllowsCampaign(req.principal, mReq.campaignId, mReq.clientId)) {
+          res.status(403).json({ error: 'Forbidden: client scope does not permit replaying this decision.' });
+          return;
+        }
+        const built = await getOrBuildLatestDecision(dbScopeFor(req), req.params.caseId);
+        if (!built) {
+          res.status(404).json({ error: 'Decision case not found' });
+          return;
+        }
+        const { request, decision } = built;
+        const replayCfg = loadDefaultConfig();
+        const replayed = runDecisionEngine(request, buildCaseEvidenceStore(dataset, request), {
+          statistics: { ...replayCfg.statistics, stalenessMaxDays: 90 },
+        });
+        const engineAllocatedUsd = Math.round(replayed.totalAllocatedUsd * 100) / 100;
+        const storedAllocatedUsd =
+          Math.round(decision.allocations.reduce((s, a) => s + a.allocationUsd, 0) * 100) / 100;
+
+        res.json({
+          caseId: request.caseId,
+          storedVersion: decision.versionNumber,
+          storedSnapshotHash: decision.snapshotHash,
+          replayDecisionHash: replayed.reproducibility.decisionHash,
+          storedAllocatedUsd,
+          storedUnallocatedUsd: decision.unallocatedBudgetUsd,
+          replayedAllocatedUsd: engineAllocatedUsd,
+          replayedUnallocatedUsd: replayed.unallocatedUsd,
+          replayedAuditPassed:
+            replayed.independentAudit
+              ? replayed.independentAudit.auditVerdict === 'approved'
+              : replayed.independentValidation.passed,
+          replayedAuditSummary: replayed.independentAudit
+            ? `${replayed.independentAudit.auditVerdict} (${replayed.independentAudit.passedCheckCount}/${replayed.independentAudit.totalChecks} checks)`
+            : replayed.independentValidation.passed
+              ? 'Passed independent validation'
+              : 'Failed independent validation',
+          exactMatchWithEngineV2:
+            Math.abs(storedAllocatedUsd - engineAllocatedUsd) <= 0.02 &&
+            Math.abs(decision.unallocatedBudgetUsd - replayed.unallocatedUsd) <= 0.02,
+          replayedAt: new Date().toISOString(),
+        });
+      } catch (err) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Replay failed') });
+      }
+    },
+  );
+
+  router.get('/evidence', authMw.requireReadAuthIfStrict, (req: AuthenticatedRequest, res: Response) => {
     if (!dataset) {
       res.status(503).json({ error: 'Dataset not mounted' });
       return;
     }
-    const campaignFilter = typeof req.query.campaignId === 'string' ? req.query.campaignId : 'all';
+    const campaignFilter = typeof req.query.campaignId === 'string' ? req.query.campaignId.trim() : 'all';
     const sourceFilter = typeof req.query.sourceTable === 'string' ? req.query.sourceTable : 'all';
     const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-    const limit = Math.min(Number(req.query.limit ?? 150), 400);
+    const limit = Math.min(Math.max(1, Number(req.query.limit ?? 150) || 150), 400);
+
+    if (campaignFilter !== 'all' && !SAFE_ID_REGEX.test(campaignFilter)) {
+      res.status(400).json({ error: 'Invalid campaignId query parameter.' });
+      return;
+    }
+    if (campaignFilter !== 'all' && !principalAllowsCampaign(req.principal, campaignFilter)) {
+      res.status(403).json({ error: 'Forbidden: client scope does not permit access to this evidence.' });
+      return;
+    }
 
     const campById = new Map(dataset.campaigns.map((c) => [c.campaignId, c]));
     const scopeById = new Map(dataset.scopes.map((s) => [s.scopeId, s]));
@@ -2468,7 +3319,9 @@ export async function createWorkspaceRouter(
 
     const pushIfMatches = (item: Record<string, unknown>) => {
       if (items.length >= limit) return;
-      if (campaignFilter !== 'all' && item.campaignId !== campaignFilter) return;
+      const cid = String(item.campaignId ?? '');
+      if (!principalAllowsCampaign(req.principal, cid)) return;
+      if (campaignFilter !== 'all' && cid !== campaignFilter) return;
       if (sourceFilter !== 'all' && item.sourceTable !== sourceFilter) return;
       if (q) {
         const hay = `${item.sourceId} ${item.brand} ${item.creativeId ?? ''} ${item.market ?? ''} ${item.metric} ${item.detail}`.toLowerCase();
@@ -2495,7 +3348,10 @@ export async function createWorkspaceRouter(
         creativeId: del.adId,
         market: sc.region ?? sc.country,
         metric: o.event,
-        valueDisplay: o.count === null ? 'Pending' : `${o.count} (${del.spendUsd > 0 && o.count > 0 ? `$${(del.spendUsd / o.count).toFixed(2)}/outcome` : '$0'})`,
+        valueDisplay:
+          o.count === null
+            ? 'Pending'
+            : `${o.count} (${del.spendUsd > 0 && o.count > 0 ? `$${(del.spendUsd / o.count).toFixed(2)}/outcome` : '$0'})`,
         status: o.settlesOn ? 'pending' : o.count !== null ? 'confirmed' : 'unavailable',
         reportingPeriod: `${del.deliveryDate} — ${o.reportedOn}`,
         detail: o.measurementDefinition ?? `Stage: ${o.stage} on ${del.deliveryId} ($${del.spendUsd} spend)`,
@@ -2561,67 +3417,89 @@ export async function createWorkspaceRouter(
     res.json({ evidence: items });
   });
 
-  router.get('/history', (req: Request, res: Response) => {
-    const campaignFilter = typeof req.query.campaignId === 'string' ? req.query.campaignId : 'all';
-    const statusFilter = typeof req.query.status === 'string' ? req.query.status : 'all';
-    const dateFilter = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+  router.get('/history', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const campaignFilter = typeof req.query.campaignId === 'string' ? req.query.campaignId.trim() : 'all';
+      const statusFilter = typeof req.query.status === 'string' ? req.query.status : 'all';
+      const dateFilter = typeof req.query.date === 'string' ? req.query.date.trim() : '';
 
-    const auditRows = db
-      .prepare('SELECT * FROM ws_audit ORDER BY created_at DESC, rowid DESC LIMIT 250')
-      .all() as Array<Record<string, unknown>>;
-    const outcomeRows = db
-      .prepare('SELECT * FROM ws_outcomes')
-      .all() as Array<Record<string, unknown>>;
-    const decRows = db
-      .prepare('SELECT decision_id, summary, unallocated_budget_usd FROM ws_decisions')
-      .all() as Array<Record<string, unknown>>;
+      if (campaignFilter !== 'all' && !SAFE_ID_REGEX.test(campaignFilter)) {
+        res.status(400).json({ error: 'Invalid campaignId query parameter.' });
+        return;
+      }
+      if (campaignFilter !== 'all' && !principalAllowsCampaign(req.principal, campaignFilter)) {
+        res.status(403).json({ error: 'Forbidden: client scope does not permit access to this history.' });
+        return;
+      }
 
-    const outcomeByDec = new Map(outcomeRows.map((o) => [String(o.decision_id), o]));
-    const decById = new Map(decRows.map((d) => [String(d.decision_id), d]));
+      const dbScope = dbScopeFor(req);
+      const [auditRows, outcomeRows, decRows] = await Promise.all([
+        repo.listRecentAudit(dbScope, 250),
+        repo.listAllOutcomes(dbScope),
+        repo.listDecisionSummaries(dbScope),
+      ]);
 
-    const history = auditRows
-      .filter((a) => {
-        if (campaignFilter !== 'all' && String(a.campaign_id) !== campaignFilter) return false;
-        if (statusFilter !== 'all' && String(a.to_status) !== statusFilter) return false;
-        if (dateFilter && !String(a.created_at).startsWith(dateFilter)) return false;
-        return true;
-      })
-      .map((a) => {
-        const dec = decById.get(String(a.decision_id));
-        const out = outcomeByDec.get(String(a.decision_id));
-        return {
-          auditId: a.audit_id,
-          decisionId: a.decision_id,
-          caseId: a.case_id,
-          campaignId: a.campaign_id,
-          brand: a.brand,
-          versionNumber: a.version_number,
-          fromStatus: a.from_status,
-          toStatus: a.to_status,
-          actor: a.actor,
-          eventType: a.event_type,
-          reasonCode: a.reason_code,
-          reasonText: a.reason_text,
-          summary: dec?.summary ?? '',
-          unallocatedBudgetUsd: dec?.unallocated_budget_usd ?? 0,
-          createdAt: a.created_at,
-          actualOutcome: out
-            ? {
-                observedSpendUsd: out.observed_spend_usd,
-                qualifyingOutcomes: out.qualifying_outcomes,
-                observedPrimaryValue: out.observed_primary_value,
-                observedSecondaryPct: out.observed_secondary_pct,
-                metSecondaryLimit:
-                  out.met_secondary_limit === null ? null : Number(out.met_secondary_limit) === 1,
-                windowStart: out.window_start,
-                windowEnd: out.window_end,
-                notes: out.notes,
-              }
-            : null,
-        };
-      });
+      const outcomeByDec = new Map(outcomeRows.map((o) => [o.decisionId, o]));
+      const decById = new Map(decRows.map((d) => [d.decisionId, d]));
 
-    res.json({ history });
+      const history = auditRows
+        .filter((a) => {
+          if (!principalAllowsCampaign(req.principal, a.campaignId, a.clientId)) return false;
+          if (campaignFilter !== 'all' && a.campaignId !== campaignFilter) return false;
+          if (statusFilter !== 'all' && a.toStatus !== statusFilter) return false;
+          if (dateFilter && !a.createdAt.startsWith(dateFilter)) return false;
+          return true;
+        })
+        .map((a) => {
+          const dec = decById.get(a.decisionId);
+          const out = outcomeByDec.get(a.decisionId);
+          return {
+            auditId: a.auditId,
+            decisionId: a.decisionId,
+            caseId: a.caseId,
+            campaignId: a.campaignId,
+            brand: a.brand,
+            versionNumber: a.versionNumber,
+            fromStatus: a.fromStatus,
+            toStatus: a.toStatus,
+            actor: a.actor,
+            actorRole: a.actorRole,
+            eventType: a.eventType,
+            reasonCode: a.reasonCode,
+            reasonText: a.reasonText,
+            summary: dec?.summary ?? '',
+            unallocatedBudgetUsd: dec?.unallocatedBudgetUsd ?? 0,
+            createdAt: a.createdAt,
+            actualOutcome: out
+              ? {
+                  observedSpendUsd: out.observedSpendUsd,
+                  qualifyingOutcomes: out.qualifyingOutcomes,
+                  observedPrimaryValue: out.observedPrimaryValue,
+                  observedSecondaryPct: out.observedSecondaryPct,
+                  metSecondaryLimit: out.metSecondaryLimit,
+                  windowStart: out.windowStart,
+                  windowEnd: out.windowEnd,
+                  notes: out.notes,
+                }
+              : null,
+          };
+        });
+
+      res.json({ history });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err, 'Failed to load decision history') });
+    }
+  });
+
+  // Explicit 405 Method Not Allowed for unsupported HTTP verbs on /api/v1/*
+  router.all('*', (req: Request, res: Response) => {
+    const method = req.method.toUpperCase();
+    if (!['GET', 'POST', 'HEAD', 'OPTIONS'].includes(method)) {
+      res.setHeader('Allow', 'GET, POST, OPTIONS');
+      res.status(405).json({ error: `Method ${method} not allowed on ${req.path}.` });
+      return;
+    }
+    res.status(404).json({ error: 'Workspace API endpoint not found.' });
   });
 
   return router;

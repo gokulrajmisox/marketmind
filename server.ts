@@ -6,7 +6,12 @@ import { getMarketMindApp } from './app';
 
 async function startServer(): Promise<void> {
   const app = await getMarketMindApp();
-  const port = Number(process.env.PORT ?? 3001);
+  const port = Number(
+    process.env.MARKETMIND_PORT ||
+      process.env.DEFAULT_APP_PORT ||
+      (process.env.NODE_ENV === 'production' ? process.env.PORT : undefined) ||
+      3000,
+  );
   const workspaceRoot = process.cwd();
 
   if (process.env.API_ONLY !== 'true' && !process.env.VERCEL) {

@@ -1,0 +1,1410 @@
+{
+  "schemaVersion": "marketmind-benchmark-lab-v1.0",
+  "generatedAt": "2026-12-13T01:27:57.432Z",
+  "randomSeed": 42,
+  "engineVersion": "2.0.0",
+  "modelVersion": "bayesian-response-risk-v2.0",
+  "optimizerVersion": "marginal-risk-opt-v2.0",
+  "configHash": "592d0701a5c99b9c",
+  "datasetManifest": {
+    "datasetName": "hackerrank-orchestrate-december26",
+    "scoredRequestsCount": 500,
+    "scoredRequestsSha256": "d45e308cdb36840182453fe3453baa2040ae7262230ec956323349f5d8444719",
+    "workedReferenceRequestsCount": 37,
+    "workedReferenceOutputsCount": 37,
+    "campaignsCount": 30,
+    "creativesCount": 221,
+    "scopesCount": 1239,
+    "deliveriesCount": 2155,
+    "outcomesCount": 4571,
+    "secondariesCount": 2193,
+    "abTestsCount": 210,
+    "adLimitsCount": 792,
+    "asOfRange": {
+      "min": "2026-01-13",
+      "max": "2026-12-20"
+    },
+    "chronologicalSplit": {
+      "trainCount": 300,
+      "trainAsOfMax": "2026-09-16",
+      "validationCount": 100,
+      "validationAsOfMax": "2026-11-13",
+      "testCount": 100,
+      "testAsOfMax": "2026-12-20"
+    },
+    "campaignHoldout": {
+      "totalCampaigns": 30,
+      "heldOutCampaignCount": 6,
+      "heldOutCampaignIds": [
+        "campaign_25",
+        "campaign_26",
+        "campaign_27",
+        "campaign_28",
+        "campaign_29",
+        "campaign_30"
+      ],
+      "heldOutCaseCount": 100
+    }
+  },
+  "leakageVerification": {
+    "zeroFutureDataLeakage": true,
+    "zeroEvaluationOutcomeFeatureLeakage": true,
+    "zeroWorkedPlanLookupDuringInference": true,
+    "zeroTestSetTuning": true
+  },
+  "csvExportVerification": {
+    "scoredRowsExported": 500,
+    "valid": true,
+    "exportAndValidateMs": 217.41,
+    "sha256": "36fe60b260f5584bac15f9b5cf9cce01100e221902461e31ae3c35f658042f9d",
+    "schemaErrorCount": 0,
+    "budgetReconciliationErrorCount": 0,
+    "constraintViolationCount": 0
+  },
+  "engineeringEnvironment": {
+    "nodeVersion": "v22.23.5",
+    "peakRssMb": 268.8,
+    "totalBenchmarkDurationMs": 2795.86
+  },
+  "tracks": {
+    "realScoredAll500": {
+      "label": "Real HackerRank Challenge Scored Requests (n = 500)",
+      "models": [
+        {
+          "modelId": "A_equal_allocation",
+          "label": "Baseline A: Equal Allocation",
+          "shortLabel": "Equal (A)",
+          "casesEvaluated": 500,
+          "partitionCounts": {
+            "train": 300,
+            "validation": 100,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 18.073,
+            "medianModeledOutcomesPerCase": 20.033,
+            "stdModeledOutcomes": 11.309,
+            "modeledOutcomesPerAllocatedUsd": 0.1686,
+            "meanBudgetDeployedPct": 76.08,
+            "totalBudgetUsd": 70136,
+            "totalAllocatedUsd": 53598,
+            "totalUnallocatedUsd": 16538,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 43.6,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 85.4,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 86.01,
+            "meanSecondaryCi95WidthPct": 6.5,
+            "meanAllocatedConfirmedOutcomes": 97.53,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 17.4,
+            "abstainedCases": 87,
+            "allocatedCases": 413,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.317,
+            "p95LatencyMs": 0.596,
+            "throughputCasesPerSec": 3154.5,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "B_historical_performance",
+          "label": "Baseline B: Historical Performance",
+          "shortLabel": "Historical (B)",
+          "casesEvaluated": 500,
+          "partitionCounts": {
+            "train": 300,
+            "validation": 100,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 20.505,
+            "medianModeledOutcomesPerCase": 22.436,
+            "stdModeledOutcomes": 13.276,
+            "modeledOutcomesPerAllocatedUsd": 0.1913,
+            "meanBudgetDeployedPct": 76.08,
+            "totalBudgetUsd": 70136,
+            "totalAllocatedUsd": 53598,
+            "totalUnallocatedUsd": 16538,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 40.2,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 85.4,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 1.6
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 85.37,
+            "meanSecondaryCi95WidthPct": 6.49,
+            "meanAllocatedConfirmedOutcomes": 109.67,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 17.4,
+            "abstainedCases": 87,
+            "allocatedCases": 413,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.267,
+            "p95LatencyMs": 0.566,
+            "throughputCasesPerSec": 3747.9,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "C_rule_based_allocator",
+          "label": "Baseline C: Rule-Based Allocator",
+          "shortLabel": "Rule-Based (C)",
+          "casesEvaluated": 500,
+          "partitionCounts": {
+            "train": 300,
+            "validation": 100,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 16.634,
+            "medianModeledOutcomesPerCase": 17.78,
+            "stdModeledOutcomes": 13.465,
+            "modeledOutcomesPerAllocatedUsd": 0.183,
+            "meanBudgetDeployedPct": 64.4,
+            "totalBudgetUsd": 70136,
+            "totalAllocatedUsd": 45459,
+            "totalUnallocatedUsd": 24677,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 25.2,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 85.4,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 89.91,
+            "meanSecondaryCi95WidthPct": 6.3,
+            "meanAllocatedConfirmedOutcomes": 106.43,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 29,
+            "abstainedCases": 145,
+            "allocatedCases": 355,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.258,
+            "p95LatencyMs": 0.544,
+            "throughputCasesPerSec": 3880.4,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "D_risk_adjusted_allocator",
+          "label": "Baseline D: Risk-Adjusted Allocator",
+          "shortLabel": "Risk-Adj (D)",
+          "casesEvaluated": 500,
+          "partitionCounts": {
+            "train": 300,
+            "validation": 100,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 17.4,
+            "medianModeledOutcomesPerCase": 18.474,
+            "stdModeledOutcomes": 13.769,
+            "modeledOutcomesPerAllocatedUsd": 0.1867,
+            "meanBudgetDeployedPct": 66.76,
+            "totalBudgetUsd": 70136,
+            "totalAllocatedUsd": 46598.98,
+            "totalUnallocatedUsd": 23537.02,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 28.4,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 85.4,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 91.12,
+            "meanSecondaryCi95WidthPct": 5.46,
+            "meanAllocatedConfirmedOutcomes": 116.23,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 27,
+            "abstainedCases": 135,
+            "allocatedCases": 365,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.246,
+            "p95LatencyMs": 0.535,
+            "throughputCasesPerSec": 4060.7,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "E_marketmind_engine",
+          "label": "Model E: MarketMind Engine v2.0",
+          "shortLabel": "MarketMind (E)",
+          "casesEvaluated": 500,
+          "partitionCounts": {
+            "train": 300,
+            "validation": 100,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 11.685,
+            "medianModeledOutcomesPerCase": 5.045,
+            "stdModeledOutcomes": 13.535,
+            "modeledOutcomesPerAllocatedUsd": 0.1807,
+            "meanBudgetDeployedPct": 46.19,
+            "totalBudgetUsd": 70136,
+            "totalAllocatedUsd": 32328,
+            "totalUnallocatedUsd": 37808,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 0,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 1.6,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 85.4,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 97.56,
+            "meanSecondaryCi95WidthPct": 4.41,
+            "meanAllocatedConfirmedOutcomes": 133.83,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 49.8,
+            "abstainedCases": 249,
+            "allocatedCases": 251,
+            "experimentRecommendedRatePct": 30.4,
+            "completeAbstentionRationalePct": 100
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 1.256,
+            "p95LatencyMs": 2.408,
+            "throughputCasesPerSec": 796.1,
+            "failureRatePct": 0
+          }
+        }
+      ],
+      "pairedTestsModelEVsBaselines": [
+        {
+          "baselineId": "A_equal_allocation",
+          "metric": "bayesian_risk_below_90_rate_pct",
+          "n": 500,
+          "modelEMean": 0,
+          "baselineMean": 43.6,
+          "meanDiff": -43.6,
+          "medianDiff": 0,
+          "ci95Low": -48,
+          "ci95High": -39.2,
+          "pValueRaw": 0,
+          "pValueHolmAdjusted": 0,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over A_equal_allocation by -43.6 on bayesian_risk_below_90_rate_pct (n=500)."
+        },
+        {
+          "baselineId": "B_historical_performance",
+          "metric": "bayesian_risk_below_90_rate_pct",
+          "n": 500,
+          "modelEMean": 0,
+          "baselineMean": 40.2,
+          "meanDiff": -40.2,
+          "medianDiff": 0,
+          "ci95Low": -44.8,
+          "ci95High": -35.6,
+          "pValueRaw": 0,
+          "pValueHolmAdjusted": 0,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over B_historical_performance by -40.2 on bayesian_risk_below_90_rate_pct (n=500)."
+        },
+        {
+          "baselineId": "C_rule_based_allocator",
+          "metric": "bayesian_risk_below_90_rate_pct",
+          "n": 500,
+          "modelEMean": 0,
+          "baselineMean": 25.2,
+          "meanDiff": -25.2,
+          "medianDiff": 0,
+          "ci95Low": -29,
+          "ci95High": -21.4,
+          "pValueRaw": 0,
+          "pValueHolmAdjusted": 0,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over C_rule_based_allocator by -25.2 on bayesian_risk_below_90_rate_pct (n=500)."
+        },
+        {
+          "baselineId": "D_risk_adjusted_allocator",
+          "metric": "bayesian_risk_below_90_rate_pct",
+          "n": 500,
+          "modelEMean": 0,
+          "baselineMean": 28.4,
+          "meanDiff": -28.4,
+          "medianDiff": 0,
+          "ci95Low": -32.4,
+          "ci95High": -24.6,
+          "pValueRaw": 0,
+          "pValueHolmAdjusted": 0,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over D_risk_adjusted_allocator by -28.4 on bayesian_risk_below_90_rate_pct (n=500)."
+        },
+        {
+          "baselineId": "A_equal_allocation",
+          "metric": "unsupported_allocation_rate_pct",
+          "n": 500,
+          "modelEMean": 0,
+          "baselineMean": 0,
+          "meanDiff": 0,
+          "medianDiff": 0,
+          "ci95Low": 0,
+          "ci95High": 0,
+          "pValueRaw": 1,
+          "pValueHolmAdjusted": 1,
+          "statisticallySignificant": false,
+          "practicalNote": "Model E equivalent to A_equal_allocation by 0 on unsupported_allocation_rate_pct (n=500)."
+        },
+        {
+          "baselineId": "B_historical_performance",
+          "metric": "unsupported_allocation_rate_pct",
+          "n": 500,
+          "modelEMean": 0,
+          "baselineMean": 1.6,
+          "meanDiff": -1.6,
+          "medianDiff": 0,
+          "ci95Low": -2.8,
+          "ci95High": -0.6,
+          "pValueRaw": 0.004393,
+          "pValueHolmAdjusted": 0.017572,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over B_historical_performance by -1.6 on unsupported_allocation_rate_pct (n=500)."
+        },
+        {
+          "baselineId": "C_rule_based_allocator",
+          "metric": "unsupported_allocation_rate_pct",
+          "n": 500,
+          "modelEMean": 0,
+          "baselineMean": 0,
+          "meanDiff": 0,
+          "medianDiff": 0,
+          "ci95Low": 0,
+          "ci95High": 0,
+          "pValueRaw": 1,
+          "pValueHolmAdjusted": 1,
+          "statisticallySignificant": false,
+          "practicalNote": "Model E equivalent to C_rule_based_allocator by 0 on unsupported_allocation_rate_pct (n=500)."
+        },
+        {
+          "baselineId": "D_risk_adjusted_allocator",
+          "metric": "unsupported_allocation_rate_pct",
+          "n": 500,
+          "modelEMean": 0,
+          "baselineMean": 0,
+          "meanDiff": 0,
+          "medianDiff": 0,
+          "ci95Low": 0,
+          "ci95High": 0,
+          "pValueRaw": 1,
+          "pValueHolmAdjusted": 1,
+          "statisticallySignificant": false,
+          "practicalNote": "Model E equivalent to D_risk_adjusted_allocator by 0 on unsupported_allocation_rate_pct (n=500)."
+        }
+      ]
+    },
+    "realScoredTestHoldout100": {
+      "label": "Real Challenge Chronological Test Holdout (Latest 20%, n = 100)",
+      "models": [
+        {
+          "modelId": "A_equal_allocation",
+          "label": "Baseline A: Equal Allocation",
+          "shortLabel": "Equal (A)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 18.868,
+            "medianModeledOutcomesPerCase": 21.329,
+            "stdModeledOutcomes": 10.021,
+            "modeledOutcomesPerAllocatedUsd": 0.173,
+            "meanBudgetDeployedPct": 82.89,
+            "totalBudgetUsd": 13062,
+            "totalAllocatedUsd": 10906,
+            "totalUnallocatedUsd": 2156,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 35,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 92,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 88.63,
+            "meanSecondaryCi95WidthPct": 4.98,
+            "meanAllocatedConfirmedOutcomes": 125.41,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 12,
+            "abstainedCases": 12,
+            "allocatedCases": 88,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.424,
+            "p95LatencyMs": 0.652,
+            "throughputCasesPerSec": 2361.3,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "B_historical_performance",
+          "label": "Baseline B: Historical Performance",
+          "shortLabel": "Historical (B)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 21.598,
+            "medianModeledOutcomesPerCase": 23.305,
+            "stdModeledOutcomes": 11.872,
+            "modeledOutcomesPerAllocatedUsd": 0.198,
+            "meanBudgetDeployedPct": 82.89,
+            "totalBudgetUsd": 13062,
+            "totalAllocatedUsd": 10906,
+            "totalUnallocatedUsd": 2156,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 31,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 92,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 88.02,
+            "meanSecondaryCi95WidthPct": 4.93,
+            "meanAllocatedConfirmedOutcomes": 140.52,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 12,
+            "abstainedCases": 12,
+            "allocatedCases": 88,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.295,
+            "p95LatencyMs": 0.579,
+            "throughputCasesPerSec": 3390.5,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "C_rule_based_allocator",
+          "label": "Baseline C: Rule-Based Allocator",
+          "shortLabel": "Rule-Based (C)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 17.947,
+            "medianModeledOutcomesPerCase": 21.53,
+            "stdModeledOutcomes": 12.753,
+            "modeledOutcomesPerAllocatedUsd": 0.1918,
+            "meanBudgetDeployedPct": 70.89,
+            "totalBudgetUsd": 13062,
+            "totalAllocatedUsd": 9356,
+            "totalUnallocatedUsd": 3706,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 13,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 92,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 94.06,
+            "meanSecondaryCi95WidthPct": 4.7,
+            "meanAllocatedConfirmedOutcomes": 137.24,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 24,
+            "abstainedCases": 24,
+            "allocatedCases": 76,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.292,
+            "p95LatencyMs": 0.574,
+            "throughputCasesPerSec": 3421.8,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "D_risk_adjusted_allocator",
+          "label": "Baseline D: Risk-Adjusted Allocator",
+          "shortLabel": "Risk-Adj (D)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 19.462,
+            "medianModeledOutcomesPerCase": 21.948,
+            "stdModeledOutcomes": 12.669,
+            "modeledOutcomesPerAllocatedUsd": 0.1961,
+            "meanBudgetDeployedPct": 75.89,
+            "totalBudgetUsd": 13062,
+            "totalAllocatedUsd": 9925,
+            "totalUnallocatedUsd": 3137,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 20,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 92,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 93.8,
+            "meanSecondaryCi95WidthPct": 4.42,
+            "meanAllocatedConfirmedOutcomes": 143.08,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 19,
+            "abstainedCases": 19,
+            "allocatedCases": 81,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.275,
+            "p95LatencyMs": 0.546,
+            "throughputCasesPerSec": 3635.1,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "E_marketmind_engine",
+          "label": "Model E: MarketMind Engine v2.0",
+          "shortLabel": "MarketMind (E)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 15.407,
+            "medianModeledOutcomesPerCase": 17.715,
+            "stdModeledOutcomes": 13.303,
+            "modeledOutcomesPerAllocatedUsd": 0.1951,
+            "meanBudgetDeployedPct": 60.5,
+            "totalBudgetUsd": 13062,
+            "totalAllocatedUsd": 7896,
+            "totalUnallocatedUsd": 5166,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 0,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 92,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 98.15,
+            "meanSecondaryCi95WidthPct": 3.71,
+            "meanAllocatedConfirmedOutcomes": 160.58,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 35,
+            "abstainedCases": 35,
+            "allocatedCases": 65,
+            "experimentRecommendedRatePct": 18,
+            "completeAbstentionRationalePct": 100
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 1.573,
+            "p95LatencyMs": 3.475,
+            "throughputCasesPerSec": 635.9,
+            "failureRatePct": 0
+          }
+        }
+      ],
+      "pairedTestsModelEVsBaselines": [
+        {
+          "baselineId": "A_equal_allocation",
+          "metric": "bayesian_risk_below_90_rate_pct",
+          "n": 100,
+          "modelEMean": 0,
+          "baselineMean": 35,
+          "meanDiff": -35,
+          "medianDiff": 0,
+          "ci95Low": -44,
+          "ci95High": -26,
+          "pValueRaw": 0,
+          "pValueHolmAdjusted": 0,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over A_equal_allocation by -35 on bayesian_risk_below_90_rate_pct (n=100)."
+        },
+        {
+          "baselineId": "B_historical_performance",
+          "metric": "bayesian_risk_below_90_rate_pct",
+          "n": 100,
+          "modelEMean": 0,
+          "baselineMean": 31,
+          "meanDiff": -31,
+          "medianDiff": 0,
+          "ci95Low": -40,
+          "ci95High": -22,
+          "pValueRaw": 0,
+          "pValueHolmAdjusted": 0,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over B_historical_performance by -31 on bayesian_risk_below_90_rate_pct (n=100)."
+        },
+        {
+          "baselineId": "C_rule_based_allocator",
+          "metric": "bayesian_risk_below_90_rate_pct",
+          "n": 100,
+          "modelEMean": 0,
+          "baselineMean": 13,
+          "meanDiff": -13,
+          "medianDiff": 0,
+          "ci95Low": -20,
+          "ci95High": -7,
+          "pValueRaw": 0.00012,
+          "pValueHolmAdjusted": 0.00012,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over C_rule_based_allocator by -13 on bayesian_risk_below_90_rate_pct (n=100)."
+        },
+        {
+          "baselineId": "D_risk_adjusted_allocator",
+          "metric": "bayesian_risk_below_90_rate_pct",
+          "n": 100,
+          "modelEMean": 0,
+          "baselineMean": 20,
+          "meanDiff": -20,
+          "medianDiff": 0,
+          "ci95Low": -28,
+          "ci95High": -13,
+          "pValueRaw": 0.000001,
+          "pValueHolmAdjusted": 0.000002,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over D_risk_adjusted_allocator by -20 on bayesian_risk_below_90_rate_pct (n=100)."
+        },
+        {
+          "baselineId": "A_equal_allocation",
+          "metric": "unsupported_allocation_rate_pct",
+          "n": 100,
+          "modelEMean": 0,
+          "baselineMean": 0,
+          "meanDiff": 0,
+          "medianDiff": 0,
+          "ci95Low": 0,
+          "ci95High": 0,
+          "pValueRaw": 1,
+          "pValueHolmAdjusted": 1,
+          "statisticallySignificant": false,
+          "practicalNote": "Model E equivalent to A_equal_allocation by 0 on unsupported_allocation_rate_pct (n=100)."
+        },
+        {
+          "baselineId": "B_historical_performance",
+          "metric": "unsupported_allocation_rate_pct",
+          "n": 100,
+          "modelEMean": 0,
+          "baselineMean": 0,
+          "meanDiff": 0,
+          "medianDiff": 0,
+          "ci95Low": 0,
+          "ci95High": 0,
+          "pValueRaw": 1,
+          "pValueHolmAdjusted": 1,
+          "statisticallySignificant": false,
+          "practicalNote": "Model E equivalent to B_historical_performance by 0 on unsupported_allocation_rate_pct (n=100)."
+        },
+        {
+          "baselineId": "C_rule_based_allocator",
+          "metric": "unsupported_allocation_rate_pct",
+          "n": 100,
+          "modelEMean": 0,
+          "baselineMean": 0,
+          "meanDiff": 0,
+          "medianDiff": 0,
+          "ci95Low": 0,
+          "ci95High": 0,
+          "pValueRaw": 1,
+          "pValueHolmAdjusted": 1,
+          "statisticallySignificant": false,
+          "practicalNote": "Model E equivalent to C_rule_based_allocator by 0 on unsupported_allocation_rate_pct (n=100)."
+        },
+        {
+          "baselineId": "D_risk_adjusted_allocator",
+          "metric": "unsupported_allocation_rate_pct",
+          "n": 100,
+          "modelEMean": 0,
+          "baselineMean": 0,
+          "meanDiff": 0,
+          "medianDiff": 0,
+          "ci95Low": 0,
+          "ci95High": 0,
+          "pValueRaw": 1,
+          "pValueHolmAdjusted": 1,
+          "statisticallySignificant": false,
+          "practicalNote": "Model E equivalent to D_risk_adjusted_allocator by 0 on unsupported_allocation_rate_pct (n=100)."
+        }
+      ]
+    },
+    "realScoredCampaignHoldout": {
+      "label": "Real Challenge Campaign-Level Holdout (6 Held-Out Campaigns)",
+      "models": [
+        {
+          "modelId": "A_equal_allocation",
+          "label": "Baseline A: Equal Allocation",
+          "shortLabel": "Equal (A)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 19.07,
+            "medianModeledOutcomesPerCase": 20.355,
+            "stdModeledOutcomes": 10.9,
+            "modeledOutcomesPerAllocatedUsd": 0.1679,
+            "meanBudgetDeployedPct": 80.35,
+            "totalBudgetUsd": 14060,
+            "totalAllocatedUsd": 11360,
+            "totalUnallocatedUsd": 2700,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 54,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 90,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 85.23,
+            "meanSecondaryCi95WidthPct": 6.49,
+            "meanAllocatedConfirmedOutcomes": 100.95,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 14,
+            "abstainedCases": 14,
+            "allocatedCases": 86,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.279,
+            "p95LatencyMs": 0.56,
+            "throughputCasesPerSec": 3590.6,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "B_historical_performance",
+          "label": "Baseline B: Historical Performance",
+          "shortLabel": "Historical (B)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 21.655,
+            "medianModeledOutcomesPerCase": 22.31,
+            "stdModeledOutcomes": 13.002,
+            "modeledOutcomesPerAllocatedUsd": 0.1906,
+            "meanBudgetDeployedPct": 80.35,
+            "totalBudgetUsd": 14060,
+            "totalAllocatedUsd": 11360,
+            "totalUnallocatedUsd": 2700,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 51,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 90,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 3
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 83.93,
+            "meanSecondaryCi95WidthPct": 6.54,
+            "meanAllocatedConfirmedOutcomes": 113.12,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 14,
+            "abstainedCases": 14,
+            "allocatedCases": 86,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.269,
+            "p95LatencyMs": 0.565,
+            "throughputCasesPerSec": 3722.5,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "C_rule_based_allocator",
+          "label": "Baseline C: Rule-Based Allocator",
+          "shortLabel": "Rule-Based (C)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 17.225,
+            "medianModeledOutcomesPerCase": 18.793,
+            "stdModeledOutcomes": 13.471,
+            "modeledOutcomesPerAllocatedUsd": 0.1813,
+            "meanBudgetDeployedPct": 66.52,
+            "totalBudgetUsd": 14060,
+            "totalAllocatedUsd": 9503,
+            "totalUnallocatedUsd": 4557,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 31,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 90,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 89.31,
+            "meanSecondaryCi95WidthPct": 6.37,
+            "meanAllocatedConfirmedOutcomes": 112.79,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 28,
+            "abstainedCases": 28,
+            "allocatedCases": 72,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.277,
+            "p95LatencyMs": 0.553,
+            "throughputCasesPerSec": 3616.1,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "D_risk_adjusted_allocator",
+          "label": "Baseline D: Risk-Adjusted Allocator",
+          "shortLabel": "Risk-Adj (D)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 18.801,
+            "medianModeledOutcomesPerCase": 20.525,
+            "stdModeledOutcomes": 13.111,
+            "modeledOutcomesPerAllocatedUsd": 0.1815,
+            "meanBudgetDeployedPct": 73.35,
+            "totalBudgetUsd": 14060,
+            "totalAllocatedUsd": 10360,
+            "totalUnallocatedUsd": 3700,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 41,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 0,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 90,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 89.12,
+            "meanSecondaryCi95WidthPct": 5.8,
+            "meanAllocatedConfirmedOutcomes": 116.4,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 22,
+            "abstainedCases": 22,
+            "allocatedCases": 78,
+            "experimentRecommendedRatePct": 0,
+            "completeAbstentionRationalePct": 0
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 0.252,
+            "p95LatencyMs": 0.546,
+            "throughputCasesPerSec": 3960.6,
+            "failureRatePct": 0
+          }
+        },
+        {
+          "modelId": "E_marketmind_engine",
+          "label": "Model E: MarketMind Engine v2.0",
+          "shortLabel": "MarketMind (E)",
+          "casesEvaluated": 100,
+          "partitionCounts": {
+            "train": 0,
+            "validation": 0,
+            "test": 100
+          },
+          "decisionQuality": {
+            "meanModeledOutcomesPerCase": 12.928,
+            "medianModeledOutcomesPerCase": 12.535,
+            "stdModeledOutcomes": 13.688,
+            "modeledOutcomesPerAllocatedUsd": 0.177,
+            "meanBudgetDeployedPct": 50.32,
+            "totalBudgetUsd": 14060,
+            "totalAllocatedUsd": 7305,
+            "totalUnallocatedUsd": 6755,
+            "realizedCausalLift": "unavailable",
+            "realizedCausalLiftReason": "Static challenge logs do not contain post-intervention causal ground truth; modeled outcomes reflect historical pre-intervention rate proxies only."
+          },
+          "constraintCorrectness": {
+            "hardSecondaryViolationRatePct": 0,
+            "bayesianRiskBelow90RatePct": 0,
+            "budgetOverspendRatePct": 0,
+            "capViolationRatePct": 2,
+            "ineligibleAllocationRatePct": 0
+          },
+          "evidenceQuality": {
+            "evidenceCoveragePct": 90,
+            "reportingPeriodConsistencyPct": 100,
+            "unsupportedAllocationRatePct": 0
+          },
+          "statisticalQuality": {
+            "meanPosteriorComplianceProbPct": 96.92,
+            "meanSecondaryCi95WidthPct": 4.89,
+            "meanAllocatedConfirmedOutcomes": 135.92,
+            "brierScore": "unavailable",
+            "logLoss": "unavailable",
+            "calibrationReason": "True unobserved secondary rates and binary post-deployment outcomes are unavailable on observational challenge requests; Brier score & 95% CrI coverage are measured separately on the labeled Synthetic Ground-Truth Track."
+          },
+          "abstentionQuality": {
+            "abstentionRatePct": 46,
+            "abstainedCases": 46,
+            "allocatedCases": 54,
+            "experimentRecommendedRatePct": 24,
+            "completeAbstentionRationalePct": 100
+          },
+          "engineeringPerformance": {
+            "meanLatencyMs": 1.178,
+            "p95LatencyMs": 2.076,
+            "throughputCasesPerSec": 849.1,
+            "failureRatePct": 0
+          }
+        }
+      ]
+    },
+    "realWorkedReferenceBlind37": {
+      "label": "Real Worked Reference Blind Evaluation (n = 37, sample_output.csv)",
+      "disclosure": "All 5 models execute strictly blind from raw SQLite evidence without reading workedPlans. Note that sample_marketing_requests.csv has small per-scope denominators (n=15-30), exposing the genuine tradeoff between conservative Bayesian risk gating (P>=0.90) and point-estimate deployment.",
+      "models": [
+        {
+          "modelId": "A_equal_allocation",
+          "label": "Baseline A: Equal Allocation",
+          "shortLabel": "Equal (A)",
+          "casesEvaluated": 37,
+          "referenceAllocatableCases": 35,
+          "referenceAbstainCases": 2,
+          "correctAbstentionRatePct": 100,
+          "falseAbstentionRatePct": 0,
+          "missedOpportunityRatePct": 0,
+          "topChoiceMatchRatePct": 57.1,
+          "meanAllocationL1ErrorPct": 21.44,
+          "hardSecondaryViolationRatePct": 0,
+          "unsupportedAllocationRatePct": 16.2,
+          "meanLatencyMs": 0.902
+        },
+        {
+          "modelId": "B_historical_performance",
+          "label": "Baseline B: Historical Performance",
+          "shortLabel": "Historical (B)",
+          "casesEvaluated": 37,
+          "referenceAllocatableCases": 35,
+          "referenceAbstainCases": 2,
+          "correctAbstentionRatePct": 100,
+          "falseAbstentionRatePct": 0,
+          "missedOpportunityRatePct": 0,
+          "topChoiceMatchRatePct": 100,
+          "meanAllocationL1ErrorPct": 6.93,
+          "hardSecondaryViolationRatePct": 0,
+          "unsupportedAllocationRatePct": 32.4,
+          "meanLatencyMs": 0.901
+        },
+        {
+          "modelId": "C_rule_based_allocator",
+          "label": "Baseline C: Rule-Based Allocator",
+          "shortLabel": "Rule-Based (C)",
+          "casesEvaluated": 37,
+          "referenceAllocatableCases": 35,
+          "referenceAbstainCases": 2,
+          "correctAbstentionRatePct": 100,
+          "falseAbstentionRatePct": 11.4,
+          "missedOpportunityRatePct": 11.4,
+          "topChoiceMatchRatePct": 82.9,
+          "meanAllocationL1ErrorPct": 11.37,
+          "hardSecondaryViolationRatePct": 0,
+          "unsupportedAllocationRatePct": 0,
+          "meanLatencyMs": 0.876
+        },
+        {
+          "modelId": "D_risk_adjusted_allocator",
+          "label": "Baseline D: Risk-Adjusted Allocator",
+          "shortLabel": "Risk-Adj (D)",
+          "casesEvaluated": 37,
+          "referenceAllocatableCases": 35,
+          "referenceAbstainCases": 2,
+          "correctAbstentionRatePct": 100,
+          "falseAbstentionRatePct": 62.9,
+          "missedOpportunityRatePct": 62.9,
+          "topChoiceMatchRatePct": 34.3,
+          "meanAllocationL1ErrorPct": 26.03,
+          "hardSecondaryViolationRatePct": 0,
+          "unsupportedAllocationRatePct": 0,
+          "meanLatencyMs": 0.925
+        },
+        {
+          "modelId": "E_marketmind_engine",
+          "label": "Model E: MarketMind Engine v2.0",
+          "shortLabel": "MarketMind (E)",
+          "casesEvaluated": 37,
+          "referenceAllocatableCases": 35,
+          "referenceAbstainCases": 2,
+          "correctAbstentionRatePct": 100,
+          "falseAbstentionRatePct": 77.1,
+          "missedOpportunityRatePct": 77.1,
+          "topChoiceMatchRatePct": 17.1,
+          "meanAllocationL1ErrorPct": 29.53,
+          "hardSecondaryViolationRatePct": 0,
+          "unsupportedAllocationRatePct": 0,
+          "meanLatencyMs": 4.513
+        }
+      ]
+    },
+    "syntheticGroundTruth12": {
+      "label": "Synthetic Ground-Truth Counterfactual Suite (n = 12, Clearly Labeled Synthetic)",
+      "disclosure": "SYNTHETIC DATA ONLY: Uses known analytical Hill/Log/linear response functions and true latent secondary rates to measure exact oracle regret, Brier score, and 95% credible interval coverage unavailable in static observational logs.",
+      "models": [
+        {
+          "modelId": "A_equal_allocation",
+          "label": "Baseline A: Equal Allocation",
+          "shortLabel": "Equal (A)",
+          "scenariosEvaluated": 12,
+          "meanOracleRegretOutcomes": 10.39,
+          "meanOracleRegretPct": 22.17,
+          "medianOracleRegretPct": 1.24,
+          "hardTrueConstraintViolationRatePct": 16.7,
+          "unsupportedAllocationRatePct": 41.7,
+          "correctAbstentionRatePct": 75,
+          "falseAbstentionRatePct": 0,
+          "secondaryBrierScore": null,
+          "secondaryCi95CoveragePct": null,
+          "meanLatencyMs": 0.197
+        },
+        {
+          "modelId": "B_historical_performance",
+          "label": "Baseline B: Historical Performance",
+          "shortLabel": "Historical (B)",
+          "scenariosEvaluated": 12,
+          "meanOracleRegretOutcomes": 21.4,
+          "meanOracleRegretPct": 38.98,
+          "medianOracleRegretPct": 15.1,
+          "hardTrueConstraintViolationRatePct": 16.7,
+          "unsupportedAllocationRatePct": 41.7,
+          "correctAbstentionRatePct": 75,
+          "falseAbstentionRatePct": 0,
+          "secondaryBrierScore": null,
+          "secondaryCi95CoveragePct": null,
+          "meanLatencyMs": 0.143
+        },
+        {
+          "modelId": "C_rule_based_allocator",
+          "label": "Baseline C: Rule-Based Allocator",
+          "shortLabel": "Rule-Based (C)",
+          "scenariosEvaluated": 12,
+          "meanOracleRegretOutcomes": 10.4,
+          "meanOracleRegretPct": 13.98,
+          "medianOracleRegretPct": 0,
+          "hardTrueConstraintViolationRatePct": 0,
+          "unsupportedAllocationRatePct": 8.3,
+          "correctAbstentionRatePct": 100,
+          "falseAbstentionRatePct": 0,
+          "secondaryBrierScore": null,
+          "secondaryCi95CoveragePct": null,
+          "meanLatencyMs": 0.138
+        },
+        {
+          "modelId": "D_risk_adjusted_allocator",
+          "label": "Baseline D: Risk-Adjusted Allocator",
+          "shortLabel": "Risk-Adj (D)",
+          "scenariosEvaluated": 12,
+          "meanOracleRegretOutcomes": 10.4,
+          "meanOracleRegretPct": 13.98,
+          "medianOracleRegretPct": 0,
+          "hardTrueConstraintViolationRatePct": 0,
+          "unsupportedAllocationRatePct": 8.3,
+          "correctAbstentionRatePct": 100,
+          "falseAbstentionRatePct": 0,
+          "secondaryBrierScore": 0.0077,
+          "secondaryCi95CoveragePct": null,
+          "meanLatencyMs": 0.137
+        },
+        {
+          "modelId": "E_marketmind_engine",
+          "label": "Model E: MarketMind Engine v2.0",
+          "shortLabel": "MarketMind (E)",
+          "scenariosEvaluated": 12,
+          "meanOracleRegretOutcomes": 0,
+          "meanOracleRegretPct": 0,
+          "medianOracleRegretPct": 0,
+          "hardTrueConstraintViolationRatePct": 0,
+          "unsupportedAllocationRatePct": 0,
+          "correctAbstentionRatePct": 100,
+          "falseAbstentionRatePct": 0,
+          "secondaryBrierScore": 0.0077,
+          "secondaryCi95CoveragePct": 100,
+          "meanLatencyMs": 2.087
+        }
+      ],
+      "pairedRegretTestsModelEVsBaselines": [
+        {
+          "baselineId": "A_equal_allocation",
+          "metric": "oracle_regret_pct",
+          "n": 12,
+          "modelEMean": 0.0032,
+          "baselineMean": 22.1731,
+          "meanDiff": -22.1698,
+          "medianDiff": -1.2238,
+          "ci95Low": -41.3263,
+          "ci95High": -6.4359,
+          "pValueRaw": 0.016596,
+          "pValueHolmAdjusted": 0.049788,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over A_equal_allocation by -22.17 on oracle_regret_pct (n=12)."
+        },
+        {
+          "baselineId": "B_historical_performance",
+          "metric": "oracle_regret_pct",
+          "n": 12,
+          "modelEMean": 0.0032,
+          "baselineMean": 38.9773,
+          "meanDiff": -38.9741,
+          "medianDiff": -15.085,
+          "ci95Low": -65.9314,
+          "ci95High": -15.9314,
+          "pValueRaw": 0.003246,
+          "pValueHolmAdjusted": 0.012984,
+          "statisticallySignificant": true,
+          "practicalNote": "Model E improves over B_historical_performance by -38.974 on oracle_regret_pct (n=12)."
+        },
+        {
+          "baselineId": "C_rule_based_allocator",
+          "metric": "oracle_regret_pct",
+          "n": 12,
+          "modelEMean": 0.0032,
+          "baselineMean": 13.9773,
+          "meanDiff": -13.9741,
+          "medianDiff": 0,
+          "ci95Low": -31.8101,
+          "ci95High": 0,
+          "pValueRaw": 0.091076,
+          "pValueHolmAdjusted": 0.182152,
+          "statisticallySignificant": false,
+          "practicalNote": "Model E improves over C_rule_based_allocator by -13.974 on oracle_regret_pct (n=12)."
+        },
+        {
+          "baselineId": "D_risk_adjusted_allocator",
+          "metric": "oracle_regret_pct",
+          "n": 12,
+          "modelEMean": 0.0032,
+          "baselineMean": 13.9773,
+          "meanDiff": -13.9741,
+          "medianDiff": 0,
+          "ci95Low": -31.6843,
+          "ci95High": 0,
+          "pValueRaw": 0.091076,
+          "pValueHolmAdjusted": 0.182152,
+          "statisticallySignificant": false,
+          "practicalNote": "Model E improves over D_risk_adjusted_allocator by -13.974 on oracle_regret_pct (n=12)."
+        }
+      ]
+    }
+  },
+  "limitations": [
+    "Observational Challenge Dataset Limitation: dataset/marketing_requests.csv (n=500) contains pre-decision historical deliveries without post-intervention realized outcomes; therefore realized causal lift, observational Brier score, and observational log loss are explicitly marked unavailable.",
+    "Conservatism vs. Coverage Tradeoff: On small-sample scopes (e.g., n=15-25 in dataset/sample_marketing_requests.csv), Model E enforces Beta-Binomial P(compliant) >= 0.90 and minimum confirmed outcome gates, resulting in higher abstention (lower false confidence) than point-estimate baselines.",
+    "Synthetic Track Boundary: Oracle regret, Brier score, and 95% credible-interval coverage in Track 3 come strictly from 12 labeled synthetic counterfactual scenarios and must not be extrapolated as real-world causal guarantees.",
+    "Database Latency: Benchmark latency measures in-process decision engine + case-scoped evidence retrieval in milliseconds; production PostgreSQL network round-trip latency depends on cloud region proximity."
+  ]
+}

@@ -21,7 +21,7 @@ export function captureOriginCoords(e?: React.MouseEvent | React.PointerEvent): 
 
 /**
  * Origin-aware accessible dialog container: opens from the clicked trigger's relative coordinates,
- * supports immediate Escape/backdrop dismissal (interruptible), and restores focus cleanly.
+ * traps Tab focus, supports immediate Escape/backdrop dismissal, and restores focus cleanly.
  */
 export function OriginDialog({
   open,
@@ -64,13 +64,30 @@ export function OriginDialog({
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  // Offset from viewport center toward trigger coordinates for authentic origin entrance
   const dx =
     typeof window !== "undefined" && origin
       ? Math.max(-180, Math.min(180, origin.x - window.innerWidth / 2))
@@ -92,7 +109,7 @@ export function OriginDialog({
           exit={{ opacity: 0 }}
           transition={{ duration: prefersReduced ? 0.04 : 0.18, ease: "easeOut" }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 dark:bg-black/78 px-4 backdrop-blur-xs"
         >
           <motion.div
             ref={dialogRef}
@@ -117,7 +134,10 @@ export function OriginDialog({
                 ? { duration: 0.04 }
                 : { type: "spring", stiffness: 420, damping: 32, mass: 0.85 }
             }
-            className={cn("mm-surface relative w-full rounded-xl p-6 shadow-2xl", maxWidthClass)}
+            className={cn(
+              "mm-surface relative w-full rounded-xl p-6 shadow-2xl ring-1 ring-[var(--border-strong)]",
+              maxWidthClass,
+            )}
           >
             <button
               type="button"

@@ -1,7 +1,8 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { getCampaigns, getHealth } from "@/lib/api";
+import { usePathname } from "next/navigation";
+import { getCampaigns, getHealth, isAbortError } from "@/lib/api";
 
 export interface WorkspaceClientOption {
   campaignId: string;
@@ -60,6 +61,9 @@ const WorkspaceContext = createContext<WorkspaceContextValue>({
 });
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const isLandingRoute = pathname === "/";
+
   const [selectedCampaignId, setSelectedCampaignIdState] = useState<string>("all");
   const [clients, setClients] = useState<WorkspaceClientOption[]>([]);
   const [health, setHealth] = useState<ApiHealthState>(DEFAULT_HEALTH);
@@ -94,10 +98,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const refreshHealth = useCallback(async () => {
+  const refreshHealth = useCallback(async (signal?: AbortSignal) => {
     const start = performance.now();
     try {
-      const res = await getHealth();
+      const res = await getHealth({ signal });
+      if (signal?.aborted) return;
       const latencyMs = Math.max(1, Math.round(performance.now() - start));
       setHealth({
         state: res.status === "ok" && res.datasetMounted ? "connected" : "degraded",
@@ -112,7 +117,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         supabaseProjectRef: res.supabase?.projectRef ?? null,
         supabaseDecisionRows: res.supabase?.decisionRows ?? null,
       });
-    } catch {
+    } catch (err) {
+      if (isAbortError(err)) return;
       setHealth((prev) => ({
         ...prev,
         state: "offline",
@@ -121,31 +127,42 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    refreshHealth();
-    getCampaigns()
-      .then((res) => {
-        if (!active) return;
-        const list = res.campaigns
-          .map((c) => ({
-            campaignId: c.campaignId,
-            brand: c.brand,
-            title: c.title,
-          }))
-          .sort((a, b) => a.brand.localeCompare(b.brand));
-        setClients(list);
-      })
-      .catch(() => {
-        // Keep clients empty on API failure without fabricating placeholders
-      });
+  const clientsLoadedRef = React.useRef(false);
 
-    const interval = window.setInterval(refreshHealth, 45000);
+  useEffect(() => {
+    if (isLandingRoute) return;
+
+    const controller = new AbortController();
+    refreshHealth(controller.signal);
+
+    if (!clientsLoadedRef.current) {
+      getCampaigns(undefined, { signal: controller.signal })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          clientsLoadedRef.current = true;
+          const list = res.campaigns
+            .map((c) => ({
+              campaignId: c.campaignId,
+              brand: c.brand,
+              title: c.title,
+            }))
+            .sort((a, b) => a.brand.localeCompare(b.brand));
+          setClients(list);
+        })
+        .catch(() => {
+          // Keep clients empty on API failure without fabricating placeholders
+        });
+    }
+
+    const interval = window.setInterval(() => {
+      refreshHealth();
+    }, 45000);
+
     return () => {
-      active = false;
+      controller.abort();
       window.clearInterval(interval);
     };
-  }, [refreshHealth]);
+  }, [isLandingRoute, refreshHealth]);
 
   const selectedClient =
     selectedCampaignId === "all"
@@ -166,7 +183,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         clients,
         selectedClientLabel,
         health,
-        refreshHealth,
+        refreshHealth: () => refreshHealth(),
         sidebarCollapsed,
         setSidebarCollapsed,
       }}

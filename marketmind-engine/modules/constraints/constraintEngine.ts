@@ -81,6 +81,12 @@ export function evaluateSecondaryConstraint(params: {
       thresholdPct: request.secondaryLimitPct,
       expectedValuePct: null,
       expectedCheckPassed: false,
+      observedPointEstimatePct: null,
+      observedPointCheckPassed: false,
+      posteriorMeanPct: null,
+      posteriorComplianceProbability: null,
+      hardConstraintFeasible: false,
+      riskConfidenceStatus: 'unvalidated',
       riskAwareProbabilityCompliant: null,
       riskCheckPassed: false,
       verdict: 'unresolved_insufficient_evidence',
@@ -105,6 +111,13 @@ export function evaluateSecondaryConstraint(params: {
     config,
     hierarchicalPriorRate,
   );
+  const priorAlpha = hierarchicalPriorRate
+    ? Math.max(0.5, hierarchicalPriorRate.mean * hierarchicalPriorRate.strength)
+    : config.bayesian.betaPriorAlpha;
+  const priorBeta = hierarchicalPriorRate
+    ? Math.max(0.5, (1 - hierarchicalPriorRate.mean) * hierarchicalPriorRate.strength)
+    : config.bayesian.betaPriorBeta;
+  const posteriorMeanPct = roundTo(((num + priorAlpha) / (den + priorAlpha + priorBeta)) * 100, 4);
   const riskCheckPassed = probCompliant >= clearMinP;
 
   const zeroMisrouteBreach =
@@ -153,36 +166,53 @@ export function evaluateSecondaryConstraint(params: {
     }
   }
 
+  const hardConstraintFeasible =
+    expectedCheckPassed && !zeroMisrouteBreach && !anyAdditionalInfeasible && !anyAdditionalUnvalidated;
+
   let verdict: ConstraintCheckResult['verdict'];
   let feasibilityClass: ConstraintFeasibilityClass;
+  let riskConfidenceStatus: ConstraintCheckResult['riskConfidenceStatus'];
 
-  if (!expectedCheckPassed || zeroMisrouteBreach || anyAdditionalInfeasible || probCompliant < atRiskMinP) {
-    verdict = !expectedCheckPassed || zeroMisrouteBreach || anyAdditionalInfeasible ? 'violated' : 'risk_violated';
+  if (!expectedCheckPassed || zeroMisrouteBreach || anyAdditionalInfeasible) {
+    verdict = 'violated';
     feasibilityClass = 'infeasible';
+    riskConfidenceStatus = 'hard_violated';
     notes.push(
-      `Constraint INFEASIBLE: observed ${expectedPct}% (${num}/${den}), posterior P(compliant)=${roundTo(probCompliant * 100, 1)}% vs ${request.secondaryOperator} ${request.secondaryLimitPct}%.`,
+      `Hard constraint VIOLATED: observed ${expectedPct}% (${num}/${den}) fails ${request.secondaryOperator} ${request.secondaryLimitPct}% (posterior mean ${posteriorMeanPct}%, P(compliant)=${roundTo(probCompliant * 100, 1)}%).`,
     );
   } else if (anyAdditionalUnvalidated) {
     verdict = 'unresolved_insufficient_evidence';
     feasibilityClass = 'cannot_be_validated';
+    riskConfidenceStatus = 'unvalidated';
     notes.push('One or more simultaneous additional constraints could not be validated.');
   } else if (den < config.statistics.minSampleSize && !riskCheckPassed) {
     verdict = 'unresolved_insufficient_evidence';
     feasibilityClass = probCompliant >= likelyMinP ? 'likely_feasible_uncertain' : 'at_risk';
+    riskConfidenceStatus = probCompliant >= likelyMinP ? 'moderate_confidence' : 'uncertain_risk';
     notes.push(
-      `Sample size n=${den} is below minimum (${config.statistics.minSampleSize}); posterior P(compliant)=${roundTo(probCompliant * 100, 1)}% (${feasibilityClass}).`,
+      `Observed point estimate ${expectedPct}% (${num}/${den}) PASSES ${request.secondaryOperator} ${request.secondaryLimitPct}%, but sample size n=${den} is below minimum (${config.statistics.minSampleSize}); posterior P(compliant)=${roundTo(probCompliant * 100, 1)}% (${feasibilityClass}).`,
     );
   } else if (!riskCheckPassed) {
+    // CRITICAL SEMANTIC BOUNDARY:
+    // Observed point estimate PASSES (e.g. 4.16% <= 6%), so hardConstraintFeasible = true
+    // and feasibilityClass is NEVER marked 'infeasible' merely because posterior confidence < clearMinP.
     verdict = 'risk_violated';
     feasibilityClass = probCompliant >= likelyMinP ? 'likely_feasible_uncertain' : 'at_risk';
+    riskConfidenceStatus =
+      probCompliant >= likelyMinP
+        ? 'moderate_confidence'
+        : probCompliant >= atRiskMinP
+          ? 'uncertain_risk'
+          : 'uncertain_risk';
     notes.push(
-      `Point estimate ${expectedPct}% (${num}/${den}) passes, but Bayesian compliance probability ${roundTo(probCompliant * 100, 1)}% is below required ${roundTo(clearMinP * 100, 1)}% -> classified as ${feasibilityClass}.`,
+      `Observed point estimate ${expectedPct}% (${num}/${den}) PASSES hard limit ${request.secondaryOperator} ${request.secondaryLimitPct}%, while Bayesian posterior compliance probability ${roundTo(probCompliant * 100, 1)}% (posterior mean ${posteriorMeanPct}%) is below high-confidence gate ${roundTo(clearMinP * 100, 1)}% -> classified as ${feasibilityClass}.`,
     );
   } else {
     verdict = 'compliant';
     feasibilityClass = 'clearly_feasible';
+    riskConfidenceStatus = 'high_confidence';
     notes.push(
-      `CLEARLY FEASIBLE: observed ${expectedPct}% (${num}/${den}) passes ${request.secondaryOperator} ${request.secondaryLimitPct}% with Bayesian risk-aware P=${roundTo(probCompliant * 100, 1)}%.`,
+      `CLEARLY FEASIBLE: observed ${expectedPct}% (${num}/${den}) passes ${request.secondaryOperator} ${request.secondaryLimitPct}% with Bayesian posterior mean ${posteriorMeanPct}% and P(compliant)=${roundTo(probCompliant * 100, 1)}%.`,
     );
   }
 
@@ -193,6 +223,12 @@ export function evaluateSecondaryConstraint(params: {
     thresholdPct: request.secondaryLimitPct,
     expectedValuePct: expectedPct,
     expectedCheckPassed,
+    observedPointEstimatePct: expectedPct,
+    observedPointCheckPassed: expectedCheckPassed,
+    posteriorMeanPct,
+    posteriorComplianceProbability: probCompliant,
+    hardConstraintFeasible,
+    riskConfidenceStatus,
     riskAwareProbabilityCompliant: probCompliant,
     riskCheckPassed: riskCheckPassed && !zeroMisrouteBreach && !anyAdditionalInfeasible,
     verdict,

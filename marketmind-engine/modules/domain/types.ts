@@ -428,6 +428,13 @@ export interface CreativeFatigueReport {
   notes: string[];
 }
 
+export type ConstraintRiskConfidenceStatus =
+  | 'high_confidence'
+  | 'moderate_confidence'
+  | 'uncertain_risk'
+  | 'hard_violated'
+  | 'unvalidated';
+
 export interface ConstraintCheckResult {
   optionId: string;
   metricName: string;
@@ -435,6 +442,18 @@ export interface ConstraintCheckResult {
   thresholdPct: number;
   expectedValuePct: number | null;
   expectedCheckPassed: boolean;
+  /** Observed point estimate (raw numerator / denominator * 100), distinct from posterior mean. */
+  observedPointEstimatePct: number | null;
+  /** True iff observed point estimate satisfies the hard operator threshold (e.g., 4.16% <= 6% is ALWAYS true). */
+  observedPointCheckPassed: boolean;
+  /** Bayesian Beta-Binomial posterior mean (%) representing estimated underlying rate. */
+  posteriorMeanPct: number | null;
+  /** Bayesian posterior probability P(true rate satisfies operator limit | observed data). */
+  posteriorComplianceProbability: number | null;
+  /** True iff denominator is valid and observed point estimate + hard zero-misroute/additional rules pass. */
+  hardConstraintFeasible: boolean;
+  /** Explicit separation of Bayesian confidence band from hard observed constraint feasibility. */
+  riskConfidenceStatus: ConstraintRiskConfidenceStatus;
   riskAwareProbabilityCompliant: number | null;
   riskCheckPassed: boolean;
   worstCaseRatePct?: number | null;

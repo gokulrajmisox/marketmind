@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Download,
   FileCheck2,
+  Filter,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -21,6 +22,7 @@ import { CategoryBadge, StatusBadge } from "@/components/StatusBadge";
 import {
   getEvaluation,
   getExportDownloadUrl,
+  isAbortError,
   runEvaluation,
   validateExport,
 } from "@/lib/api";
@@ -30,7 +32,15 @@ import { formatInteger, formatPct, formatUsd } from "@/lib/utils";
 type EvalScope = "scored" | "sample" | "all";
 type VerdictFilter = "all" | "passed" | "failed";
 
-export function EvaluationExportPanel() {
+export function EvaluationExportPanel({
+  selectedCampaignId = "all",
+  selectedClientLabel = "All Clients",
+  onClearClientFilter,
+}: {
+  selectedCampaignId?: string;
+  selectedClientLabel?: string;
+  onClearClientFilter?: () => void;
+}) {
   const [evalScope, setEvalScope] = useState<EvalScope>("scored");
   const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>("all");
   const [evaluation, setEvaluation] = useState<EvaluationResponse | null>(null);
@@ -45,44 +55,91 @@ export function EvaluationExportPanel() {
   const [exportLoading, setExportLoading] = useState(true);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  const evalReqIdRef = useRef(0);
+  const exportReqIdRef = useRef(0);
+  const evalAbortRef = useRef<AbortController | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
+
   const loadEvaluation = useCallback(() => {
+    evalAbortRef.current?.abort();
+    const controller = new AbortController();
+    evalAbortRef.current = controller;
+    const reqId = ++evalReqIdRef.current;
+
     setEvalLoading(true);
     setEvalError(null);
-    getEvaluation({ scope: evalScope, verdict: verdictFilter })
-      .then(setEvaluation)
-      .catch((err) =>
-        setEvalError(err instanceof Error ? err.message : "Failed to load evaluation"),
-      )
-      .finally(() => setEvalLoading(false));
+
+    getEvaluation(
+      { scope: evalScope, verdict: verdictFilter },
+      { signal: controller.signal },
+    )
+      .then((res) => {
+        if (reqId !== evalReqIdRef.current) return;
+        setEvaluation(res);
+        setEvalError(null);
+      })
+      .catch((err) => {
+        if (reqId !== evalReqIdRef.current || isAbortError(err)) return;
+        setEvalError(err instanceof Error ? err.message : "Failed to load evaluation");
+      })
+      .finally(() => {
+        if (reqId !== evalReqIdRef.current) return;
+        setEvalLoading(false);
+      });
   }, [evalScope, verdictFilter]);
 
   const loadExportValidation = useCallback(() => {
+    exportAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    const reqId = ++exportReqIdRef.current;
+
     setExportLoading(true);
     setExportError(null);
-    validateExport(exportScope)
-      .then(setExportValidation)
-      .catch((err) =>
+
+    validateExport(exportScope, { signal: controller.signal })
+      .then((res) => {
+        if (reqId !== exportReqIdRef.current) return;
+        setExportValidation(res);
+        setExportError(null);
+      })
+      .catch((err) => {
+        if (reqId !== exportReqIdRef.current || isAbortError(err)) return;
         setExportError(
           err instanceof Error ? err.message : "Failed to validate export output",
-        ),
-      )
-      .finally(() => setExportLoading(false));
+        );
+      })
+      .finally(() => {
+        if (reqId !== exportReqIdRef.current) return;
+        setExportLoading(false);
+      });
   }, [exportScope]);
 
   useEffect(() => {
     loadEvaluation();
+    return () => {
+      evalAbortRef.current?.abort();
+    };
   }, [loadEvaluation]);
 
   useEffect(() => {
     loadExportValidation();
+    return () => {
+      exportAbortRef.current?.abort();
+    };
   }, [loadExportValidation]);
 
   const handleRunEvaluation = async () => {
+    evalAbortRef.current?.abort();
+    const controller = new AbortController();
+    evalAbortRef.current = controller;
+    const reqId = ++evalReqIdRef.current;
+
     setEvalRunning(true);
     setEvalError(null);
     try {
-      const fresh = await runEvaluation(evalScope);
-      // Apply current verdict filter locally if needed
+      const fresh = await runEvaluation(evalScope, { signal: controller.signal });
+      if (reqId !== evalReqIdRef.current) return;
       if (verdictFilter === "all") {
         setEvaluation(fresh);
       } else {
@@ -93,12 +150,25 @@ export function EvaluationExportPanel() {
           ),
         });
       }
+      setEvalLoading(false);
     } catch (err) {
+      if (reqId !== evalReqIdRef.current || isAbortError(err)) return;
       setEvalError(err instanceof Error ? err.message : "Evaluation run failed");
+      setEvalLoading(false);
     } finally {
-      setEvalRunning(false);
+      if (reqId === evalReqIdRef.current) {
+        setEvalRunning(false);
+      }
     }
   };
+
+  const isClientFiltered = selectedCampaignId !== "all";
+
+  const filteredCases = useMemo(() => {
+    if (!evaluation) return [];
+    if (!isClientFiltered) return evaluation.cases;
+    return evaluation.cases.filter((c) => c.campaignId === selectedCampaignId);
+  }, [evaluation, isClientFiltered, selectedCampaignId]);
 
   return (
     <div className="space-y-8" data-testid="evaluation-export-panel">
@@ -140,8 +210,8 @@ export function EvaluationExportPanel() {
           </div>
         </div>
 
-        {evalLoading ? (
-          <div className="p-6 space-y-4" aria-busy="true">
+        {evalLoading && !evaluation ? (
+          <div className="p-6 space-y-4" aria-busy="true" data-testid="evaluation-loading-skeleton">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               {[0, 1, 2, 3].map((i) => (
                 <div key={i} className="h-20 rounded-md bg-[var(--bg-secondary)]/70 animate-pulse" />
@@ -149,7 +219,7 @@ export function EvaluationExportPanel() {
             </div>
             <div className="h-40 rounded-md bg-[var(--bg-secondary)]/70 animate-pulse" />
           </div>
-        ) : evalError || !evaluation ? (
+        ) : evalError && !evaluation ? (
           <div role="alert" className="p-6 space-y-3">
             <p className="text-sm font-medium text-[var(--danger)]">
               {evalError ?? "Unable to load evaluation metrics."}
@@ -162,8 +232,24 @@ export function EvaluationExportPanel() {
               Retry
             </TactileButton>
           </div>
-        ) : (
-          <div className="p-5 space-y-6">
+        ) : evaluation ? (
+          <div className="p-5 space-y-6" data-testid="evaluation-loaded-content">
+            {evalError && (
+              <div
+                role="alert"
+                className="rounded-md border border-[var(--danger)]/45 bg-[var(--danger)]/5 px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
+              >
+                <span className="text-[var(--danger)] font-medium">{evalError}</span>
+                <button
+                  type="button"
+                  onClick={loadEvaluation}
+                  className="underline font-medium text-[var(--text-primary)]"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {/* Run Metadata Strip */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-[var(--bg-secondary)]/40 px-4 py-2.5 text-xs">
               <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
@@ -187,7 +273,7 @@ export function EvaluationExportPanel() {
                 </span>
               </div>
               <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                Audited {new Date(evaluation.lastEvaluatedAt).toLocaleTimeString()}
+                {evalLoading ? "Refreshing…" : `Audited ${new Date(evaluation.lastEvaluatedAt).toLocaleTimeString()}`}
               </span>
             </div>
 
@@ -270,11 +356,33 @@ export function EvaluationExportPanel() {
               </span>
             </div>
 
+            {/* Client Context Scope Transparency Banner */}
+            {isClientFiltered && (
+              <div className="rounded-md border border-[var(--accent-dark)]/35 bg-[var(--accent)]/12 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2 text-[var(--text-primary)]">
+                  <Filter className="h-3.5 w-3.5 text-[var(--accent-dark)] shrink-0" />
+                  <span>
+                    Scorecard reflects the full <strong>{evalScope}</strong> cohort ({evaluation.totalCasesEvaluated} cases).
+                    Case list below is filtered to <strong>{selectedClientLabel}</strong> ({filteredCases.length} matching).
+                  </span>
+                </div>
+                {onClearClientFilter && (
+                  <button
+                    type="button"
+                    onClick={onClearClientFilter}
+                    className="rounded-md border bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-secondary)]"
+                  >
+                    Show all clients
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Case Filter & Inspection List */}
             <div className="space-y-3 border-t pt-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
-                  Case-Level Validation Audit ({evaluation.cases.length} shown)
+                  Case-Level Validation Audit ({filteredCases.length} shown)
                 </h3>
                 <SlidingTabs<VerdictFilter>
                   items={[
@@ -289,13 +397,49 @@ export function EvaluationExportPanel() {
                 />
               </div>
 
-              {evaluation.cases.length === 0 ? (
-                <div className="rounded-md border border-dashed p-6 text-center text-xs text-[var(--text-muted)]">
-                  No cases match the current verdict filter.
+              {filteredCases.length === 0 ? (
+                <div className="rounded-md border border-dashed bg-[var(--bg-secondary)]/35 p-6 text-center space-y-3">
+                  <p className="text-sm font-medium text-[var(--text-primary)]">
+                    No evaluated cases match the active filters.
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+                    {isClientFiltered
+                      ? `${selectedClientLabel} has no cases in the "${evalScope}" cohort matching the "${verdictFilter}" verdict filter. Try switching to All (537) or clearing the client filter.`
+                      : "No cases match the current verdict filter."}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {evalScope !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => setEvalScope("all")}
+                        className="rounded-md border bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-secondary)]"
+                      >
+                        Switch to All (537)
+                      </button>
+                    )}
+                    {verdictFilter !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => setVerdictFilter("all")}
+                        className="rounded-md border bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-secondary)]"
+                      >
+                        Show all verdicts
+                      </button>
+                    )}
+                    {isClientFiltered && onClearClientFilter && (
+                      <button
+                        type="button"
+                        onClick={onClearClientFilter}
+                        className="rounded-md bg-[var(--text-primary)] px-3 py-1.5 text-xs font-medium text-[var(--bg-primary)] hover:opacity-90"
+                      >
+                        Show all clients
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="divide-y rounded-md border">
-                  {evaluation.cases.slice(0, 40).map((item) => {
+                  {filteredCases.slice(0, 40).map((item) => {
                     const open = expandedCase === item.caseId;
                     return (
                       <div key={item.caseId} className="bg-[var(--bg-surface)]">
@@ -369,7 +513,7 @@ export function EvaluationExportPanel() {
               )}
             </div>
           </div>
-        )}
+        ) : null}
       </section>
 
       {/* SECTION 2: EXPORT CENTER */}
@@ -397,11 +541,11 @@ export function EvaluationExportPanel() {
           />
         </div>
 
-        {exportLoading ? (
+        {exportLoading && !exportValidation ? (
           <div className="p-6" aria-busy="true">
             <div className="h-36 rounded-md bg-[var(--bg-secondary)]/70 animate-pulse" />
           </div>
-        ) : exportError || !exportValidation ? (
+        ) : exportError && !exportValidation ? (
           <div role="alert" className="p-6 space-y-3">
             <p className="text-sm font-medium text-[var(--danger)]">
               {exportError ?? "Failed to validate export output."}
@@ -414,7 +558,7 @@ export function EvaluationExportPanel() {
               Re-validate Export
             </TactileButton>
           </div>
-        ) : (
+        ) : exportValidation ? (
           <div className="p-5 space-y-5">
             {/* Validation Banner */}
             <div
@@ -599,7 +743,7 @@ export function EvaluationExportPanel() {
               </div>
             )}
           </div>
-        )}
+        ) : null}
       </section>
     </div>
   );

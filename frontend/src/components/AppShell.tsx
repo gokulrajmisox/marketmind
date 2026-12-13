@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isEditableKeyboardTarget } from "@/lib/formatters";
 import { useTheme } from "./ThemeProvider";
 import { useWorkspace } from "./WorkspaceProvider";
 import { TransitionLink } from "./MotionSystem";
@@ -94,16 +95,25 @@ export function AppShell({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const isQuickJump =
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === "k";
+
+      if (isQuickJump) {
+        if (!paletteOpen && isEditableKeyboardTarget(e.target)) {
+          return;
+        }
         e.preventDefault();
+        e.stopPropagation();
         setPaletteOpen((prev) => !prev);
       } else if (e.key === "Escape" && mobileOpen) {
         setMobileOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileOpen]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [mobileOpen, paletteOpen]);
 
   useEffect(() => {
     setMobileOpen(false);
@@ -308,7 +318,8 @@ export function AppShell({
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            title="Quick jump (Ctrl+K)"
+            title="Quick jump (Ctrl+K / Cmd+K)"
+            data-testid={isMobileDrawer ? "mobile-quick-jump-trigger" : "desktop-quick-jump-trigger"}
             className={cn(
               "mt-3 flex min-h-[38px] w-full items-center rounded-md border bg-[var(--bg-surface)] text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] transition-[border-color,transform] duration-150 active:scale-[0.98]",
               compact ? "justify-center px-2 py-2" : "justify-between gap-2 px-3 py-2",
@@ -440,7 +451,7 @@ export function AppShell({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: prefersReduced ? 0.04 : 0.18 }}
-            className="fixed inset-0 z-50 lg:hidden bg-black/50"
+            className="fixed inset-0 z-50 lg:hidden bg-black/55 dark:bg-black/78"
             onClick={() => setMobileOpen(false)}
           >
             <motion.div
@@ -476,16 +487,35 @@ export function AppShell({
       <main id="main-content" className="flex-1 min-w-0">
         <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between border-b pb-5 mb-6">
-            <div>
-              <TextEffect
-                as="h1"
-                per="word"
-                preset="slide"
-                stagger={0.025}
-                className="text-balance text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)]"
-              >
-                {title}
-              </TextEffect>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <TextEffect
+                  as="h1"
+                  per="word"
+                  preset="slide"
+                  stagger={0.025}
+                  className="text-balance text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)]"
+                >
+                  {title}
+                </TextEffect>
+                {selectedCampaignId !== "all" && (
+                  <div
+                    data-testid="active-client-scope-banner"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-dark)]/40 bg-[var(--accent)]/15 px-2.5 py-1 text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    <Building2 className="h-3.5 w-3.5 text-[var(--accent-dark)] shrink-0" />
+                    <span>Client: {selectedClientLabel}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCampaignId("all")}
+                      aria-label={`Clear ${selectedClientLabel} client filter`}
+                      className="ml-0.5 rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] transition-colors"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+              </div>
               {subtitle && (
                 <p className="text-pretty mt-1 text-sm text-[var(--text-secondary)] max-w-2xl">
                   {subtitle}

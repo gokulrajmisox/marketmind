@@ -6,8 +6,9 @@ import {
   NormalizedPerformanceRecord,
   StructuredDecision,
 } from '../domain/types';
-import { resolveActiveSharedCaps } from '../constraints/constraintEngine';
+import { compareOperator, resolveActiveSharedCaps } from '../constraints/constraintEngine';
 import { decisionsToCsvString, validateExportedCsvString } from '../export/csvExporter';
+import { reconcileBudgetExact } from '../statistics/decimalMath';
 import { roundTo } from '../statistics/mathUtils';
 
 const FORBIDDEN_CAUSAL_PATTERNS = [
@@ -208,7 +209,7 @@ export function auditDecisionIndependently(params: {
         : objBreaches.join('; '),
   });
 
-  // CHECK 7: Secondary Multi-Constraint Compliance
+  // CHECK 7: Secondary Multi-Constraint Compliance (independently recomputed from raw normalized records)
   const constraintBreaches: string[] = [];
   for (const alloc of decisionDraft.allocations) {
     if (alloc.allocatedUsd <= 0) continue;
@@ -216,6 +217,27 @@ export function auditDecisionIndependently(params: {
     if (!ev) {
       constraintBreaches.push(`Allocated unknown option ${alloc.optionId}`);
       continue;
+    }
+    // Independent raw secondary ratio recomputation from normalizedRecords
+    const rawSecGroup = normalizedRecords.filter(
+      (r) =>
+        !r.isDuplicate &&
+        !r.isStale &&
+        `${r.adId}__${r.market}` === alloc.optionId &&
+        r.successEvent === request.successEvent &&
+        r.hasValidSecondaryDenominator,
+    );
+    if (rawSecGroup.length === 0) {
+      constraintBreaches.push(`${alloc.optionId} lacks independently verified secondary denominator in raw records`);
+    } else {
+      const sNum = rawSecGroup.reduce((s, r) => s + (r.secondaryNumerator as number), 0);
+      const sDen = rawSecGroup.reduce((s, r) => s + (r.secondaryDenominator as number), 0);
+      const rawRatePct = sDen > 0 ? roundTo((sNum / sDen) * 100, 4) : null;
+      if (rawRatePct === null || !compareOperator(rawRatePct, request.secondaryOperator, request.secondaryLimitPct)) {
+        constraintBreaches.push(
+          `${alloc.optionId} independently recomputed secondary rate ${rawRatePct}% (${sNum}/${sDen}) violates ${request.secondaryOperator} ${request.secondaryLimitPct}%`,
+        );
+      }
     }
     if (ev.constraintCheck.feasibilityClass !== 'clearly_feasible' || ev.constraintCheck.verdict !== 'compliant') {
       constraintBreaches.push(
@@ -239,11 +261,11 @@ export function auditDecisionIndependently(params: {
     severity: 'critical',
     detail:
       constraintBreaches.length === 0
-        ? `Zero hard secondary constraint violations across ${decisionDraft.allocations.length} allocation(s).`
+        ? `Zero hard secondary constraint violations across ${decisionDraft.allocations.length} allocation(s) (independently recomputed from raw records).`
         : constraintBreaches.join('; '),
   });
 
-  // CHECK 8: Allocation Totals, Caps & Budget Reconciliation
+  // CHECK 8: Allocation Totals, Caps & Exact Micro-USD Budget Reconciliation
   const capBudgetBreaches: string[] = [];
   let sumAlloc = 0;
   const marketTotals = new Map<string, number>();
@@ -266,6 +288,17 @@ export function auditDecisionIndependently(params: {
   sumAlloc = roundTo(sumAlloc, 2);
   if (Math.abs(sumAlloc - decisionDraft.totalAllocatedUsd) > 0.01) {
     capBudgetBreaches.push(`Sum of allocations ($${sumAlloc}) != totalAllocatedUsd ($${decisionDraft.totalAllocatedUsd})`);
+  }
+  const exactBudgetCheck = reconcileBudgetExact({
+    budgetUsd: request.budgetUsd,
+    allocationsUsd: decisionDraft.allocations.map((a) => a.allocatedUsd),
+    unallocatedUsd: decisionDraft.unallocatedUsd,
+    maxToleranceMicroUsd: 100n,
+  });
+  if (!exactBudgetCheck.reconciled) {
+    capBudgetBreaches.push(
+      `Exact micro-USD budget reconciliation failed: allocated=$${exactBudgetCheck.allocatedUsd}, unallocated=$${exactBudgetCheck.unallocatedUsd}, budget=$${exactBudgetCheck.budgetUsd} (discrepancyMicroUsd=${exactBudgetCheck.discrepancyMicroUsd.toString()})`,
+    );
   }
   if (Math.abs(decisionDraft.totalAllocatedUsd + decisionDraft.unallocatedUsd - request.budgetUsd) > 0.01) {
     capBudgetBreaches.push(
