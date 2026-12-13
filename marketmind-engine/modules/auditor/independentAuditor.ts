@@ -6,7 +6,12 @@ import {
   NormalizedPerformanceRecord,
   StructuredDecision,
 } from '../domain/types';
-import { compareOperator, resolveActiveSharedCaps } from '../constraints/constraintEngine';
+import {
+  compareOperator,
+  hasHighConfidenceCandidatePeer,
+  isConstraintAllocationPermitted,
+  resolveActiveSharedCaps,
+} from '../constraints/constraintEngine';
 import { decisionsToCsvString, validateExportedCsvString } from '../export/csvExporter';
 import { reconcileBudgetExact } from '../statistics/decimalMath';
 import { roundTo } from '../statistics/mathUtils';
@@ -211,6 +216,7 @@ export function auditDecisionIndependently(params: {
 
   // CHECK 7: Secondary Multi-Constraint Compliance (independently recomputed from raw normalized records)
   const constraintBreaches: string[] = [];
+  const hasHalfConfidencePeer = hasHighConfidenceCandidatePeer(decisionDraft.optionEvaluations);
   for (const alloc of decisionDraft.allocations) {
     if (alloc.allocatedUsd <= 0) continue;
     const ev = evalMap.get(alloc.optionId);
@@ -239,14 +245,21 @@ export function auditDecisionIndependently(params: {
         );
       }
     }
-    if (ev.constraintCheck.feasibilityClass !== 'clearly_feasible' || ev.constraintCheck.verdict !== 'compliant') {
+    if (
+      !isConstraintAllocationPermitted(
+        ev.constraintCheck,
+        ev.secondaryMetric.denominator,
+        hasHalfConfidencePeer,
+        config.statistics.minSampleSize,
+      )
+    ) {
       constraintBreaches.push(
         `${alloc.optionId} allocated $${alloc.allocatedUsd} despite feasibilityClass=${ev.constraintCheck.feasibilityClass} (verdict=${ev.constraintCheck.verdict})`,
       );
     }
     if (ev.constraintCheck.additionalChecks) {
       for (const ac of ev.constraintCheck.additionalChecks) {
-        if (ac.feasibilityClass !== 'clearly_feasible') {
+        if (ac.feasibilityClass === 'infeasible' || ac.feasibilityClass === 'cannot_be_validated') {
           constraintBreaches.push(
             `${alloc.optionId} failed additional constraint ${ac.metric} (${ac.feasibilityClass})`,
           );

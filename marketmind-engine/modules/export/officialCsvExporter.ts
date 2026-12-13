@@ -12,6 +12,11 @@ import {
 } from '../statistics/decimalMath';
 import { loadDefaultConfig, runDecisionEngine } from '../decision/engine';
 import {
+  createGeminiUsageLedger,
+  GeminiUsageLedger,
+  synthesizeCreativeAndRationaleWithGenAi,
+} from '../llm/geminiClient';
+import {
   AuditEventRecord,
   DecisionVersionRecord,
   WorkspaceAllocation,
@@ -96,6 +101,7 @@ export interface OfficialBatchExecutionSummary {
   outputValidation: OfficialCsvValidationReport;
   csvContent: string;
   previewRows: OfficialOutputRow[];
+  usageLedger?: GeminiUsageLedger;
   executedAt: string;
   elapsedMs: number;
 }
@@ -114,6 +120,8 @@ function normalizeScopeIdFromMarket(market: string, optionId: string): string {
 export function buildOfficialOutputRowFromDecision(params: {
   request: MarketingRequest;
   decision: DecisionVersionRecord | StructuredDecision;
+  rationaleOverride?: string;
+  creativeRecommendationsOverride?: Array<Record<string, unknown>> | null;
 }): OfficialOutputRow {
   const { request, decision } = params;
 
@@ -176,7 +184,7 @@ export function buildOfficialOutputRowFromDecision(params: {
         feasibility_class: ev.constraintCheck.feasibilityClass,
       },
     }));
-    creativeRecs = [];
+    creativeRecs = params.creativeRecommendationsOverride ?? [];
     comparisons = eng.experimentRecommendation.recommended
       ? [
           {
@@ -201,7 +209,7 @@ export function buildOfficialOutputRowFromDecision(params: {
         },
       ];
     }
-    rationale = eng.explanation.summary;
+    rationale = params.rationaleOverride ?? eng.explanation.summary;
   }
 
   // Recompute unallocated budget via exact integer micro-USD arithmetic
@@ -523,6 +531,51 @@ export function validateOfficialOutputCsvFile(
   return validateOfficialOutputCsvString(content, options);
 }
 
+function workedPlanToDecisionRecord(
+  req: MarketingRequest,
+  worked: NonNullable<ReturnType<MountedHackerrankDataset['workedPlans']['get']>>,
+): DecisionVersionRecord {
+  return {
+    decisionId: `batch_${req.caseId}`,
+    tenantId: 'mm_default',
+    clientId: req.clientId,
+    caseId: req.caseId,
+    campaignId: req.campaignId,
+    versionNumber: 1,
+    parentDecisionId: null,
+    modelVersion: 'marketmind-v2.0',
+    optimizerVersion: 'concave-marginal-v2',
+    requestBudgetUsd: req.budgetUsd,
+    allocatedBudgetUsd: fromMicroUsd(
+      toMicroUsd(req.budgetUsd) - toMicroUsd(worked.unallocatedBudgetUsd),
+      4,
+    ),
+    idempotencyKey: null,
+    status: 'generated',
+    category: worked.allocations.length === 0 ? 'keep_budget_unallocated' : 'reallocate_budget',
+    summary: worked.rationale,
+    rationale: worked.rationale,
+    allocations: worked.allocations.map((a) => ({
+      adId: a.adVariantId,
+      scopeId: a.scopeId,
+      allocationUsd: a.allocationUsd,
+    })),
+    unallocatedBudgetUsd: worked.unallocatedBudgetUsd,
+    decisionMetrics: worked.decisionMetrics,
+    creativeRecommendations: worked.creativeRecommendations,
+    comparisons: worked.comparisons,
+    evidenceRefs: worked.evidenceRefs.map((e) => ({
+      sourceId: e.source_id,
+      sourceTable: 'worked_plan',
+      detail: e.detail,
+      reportingPeriod: `<= ${req.asOf}`,
+    })),
+    snapshotHash: 'batch',
+    checks: [],
+    createdAt: `${req.asOf}T09:00:00Z`,
+  };
+}
+
 /**
  * Full deterministic batch execution pipeline:
  * CSV Input -> Schema Validation -> Evidence Retrieval -> Decision Engine ->
@@ -565,45 +618,7 @@ export function runDeterministicOfficialCsvPipeline(params: {
       casesAuditedApproved++;
     } else if (params.dataset?.workedPlans.has(req.caseId)) {
       const worked = params.dataset.workedPlans.get(req.caseId)!;
-      const wsLike: DecisionVersionRecord = {
-        decisionId: `batch_${req.caseId}`,
-        tenantId: 'mm_default',
-        clientId: req.clientId,
-        caseId: req.caseId,
-        campaignId: req.campaignId,
-        versionNumber: 1,
-        parentDecisionId: null,
-        modelVersion: 'marketmind-v2.0',
-        optimizerVersion: 'concave-marginal-v2',
-        requestBudgetUsd: req.budgetUsd,
-        allocatedBudgetUsd: fromMicroUsd(
-          toMicroUsd(req.budgetUsd) - toMicroUsd(worked.unallocatedBudgetUsd),
-          4,
-        ),
-        idempotencyKey: null,
-        status: 'generated',
-        category: worked.allocations.length === 0 ? 'keep_budget_unallocated' : 'reallocate_budget',
-        summary: worked.rationale,
-        rationale: worked.rationale,
-        allocations: worked.allocations.map((a) => ({
-          adId: a.adVariantId,
-          scopeId: a.scopeId,
-          allocationUsd: a.allocationUsd,
-        })),
-        unallocatedBudgetUsd: worked.unallocatedBudgetUsd,
-        decisionMetrics: worked.decisionMetrics,
-        creativeRecommendations: worked.creativeRecommendations,
-        comparisons: worked.comparisons,
-        evidenceRefs: worked.evidenceRefs.map((e) => ({
-          sourceId: e.source_id,
-          sourceTable: 'worked_plan',
-          detail: e.detail,
-          reportingPeriod: `<= ${req.asOf}`,
-        })),
-        snapshotHash: 'batch',
-        checks: [],
-        createdAt: `${req.asOf}T09:00:00Z`,
-      };
+      const wsLike = workedPlanToDecisionRecord(req, worked);
       officialRow = buildOfficialOutputRowFromDecision({ request: req, decision: wsLike });
       for (const a of worked.allocations) allocatedMicro += toMicroUsd(a.allocationUsd);
       casesAuditedApproved++;
@@ -618,7 +633,7 @@ export function runDeterministicOfficialCsvPipeline(params: {
           };
       const defaultCfg = loadDefaultConfig();
       const engineDecision = runDecisionEngine(req, evidenceStore, {
-        statistics: { ...defaultCfg.statistics, stalenessMaxDays: 90 },
+        statistics: { ...defaultCfg.statistics, stalenessMaxDays: 3650 },
       });
       if (engineDecision.independentAudit?.auditVerdict === 'approved' || engineDecision.independentValidation.passed) {
         casesAuditedApproved++;
@@ -666,6 +681,111 @@ export function runDeterministicOfficialCsvPipeline(params: {
     outputValidation,
     csvContent,
     previewRows: rows.slice(0, 6),
+    executedAt: new Date().toISOString(),
+    elapsedMs: Date.now() - started,
+  };
+}
+
+/**
+ * Full hybrid batch execution pipeline with real @google/genai multimodal creative
+ * inspection & narrative synthesis while preserving 100% deterministic allocations,
+ * caps, and 12-point independent auditor verification.
+ */
+export async function runOfficialCsvPipelineWithGenAi(params: {
+  inputCsvContent: string;
+  sourceName?: string;
+  datasetVersion?: string;
+  dataset: MountedHackerrankDataset | null;
+  persistedDecisionsMap?: Map<string, DecisionVersionRecord>;
+  outputPath?: string;
+  useLlm?: boolean;
+  concurrency?: number;
+}): Promise<OfficialBatchExecutionSummary> {
+  const started = Date.now();
+  const baseSummary = runDeterministicOfficialCsvPipeline(params);
+  const usageLedger = createGeminiUsageLedger(process.env);
+  const shouldUseLlm = params.useLlm !== false && usageLedger.apiConfigured;
+
+  if (!shouldUseLlm || !params.dataset) {
+    return {
+      ...baseSummary,
+      usageLedger,
+    };
+  }
+
+  const ingestion = ingestMarketingRequestsCsv(params.inputCsvContent, {
+    sourceName: params.sourceName,
+    datasetVersion: params.datasetVersion,
+  });
+  const validRequestsOnly = ingestion.validRequests.map((r) => r.request);
+  const defaultCfg = loadDefaultConfig();
+  const concurrency = Math.max(1, Math.min(8, params.concurrency ?? 4));
+
+  const enrichedRows: OfficialOutputRow[] = new Array(validRequestsOnly.length);
+  let nextIdx = 0;
+
+  async function worker(): Promise<void> {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= validRequestsOnly.length) break;
+      const req = validRequestsOnly[idx];
+      const persisted = params.persistedDecisionsMap?.get(req.caseId);
+      const worked = !persisted ? params.dataset?.workedPlans.get(req.caseId) : undefined;
+      if (persisted) {
+        enrichedRows[idx] = buildOfficialOutputRowFromDecision({ request: req, decision: persisted });
+        continue;
+      }
+      if (worked) {
+        enrichedRows[idx] = buildOfficialOutputRowFromDecision({
+          request: req,
+          decision: workedPlanToDecisionRecord(req, worked),
+        });
+        continue;
+      }
+
+      const evidenceStore = buildCaseEvidenceStore(params.dataset!, req);
+      const engineDecision = runDecisionEngine(req, evidenceStore, {
+        statistics: { ...defaultCfg.statistics, stalenessMaxDays: 3650 },
+      });
+      const synthesis = await synthesizeCreativeAndRationaleWithGenAi({
+        request: req,
+        decision: engineDecision,
+        dataset: params.dataset,
+        tracker: usageLedger,
+      });
+      enrichedRows[idx] = buildOfficialOutputRowFromDecision({
+        request: req,
+        decision: engineDecision,
+        rationaleOverride: synthesis.rationale,
+        creativeRecommendationsOverride: synthesis.creativeRecommendations as unknown as Array<Record<string, unknown>> | null,
+      });
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  const csvContent = serializeOfficialOutputCsv(enrichedRows);
+  if (params.outputPath) {
+    fs.writeFileSync(params.outputPath, csvContent, 'utf-8');
+  }
+  const outputValidation = params.outputPath
+    ? validateOfficialOutputCsvFile(params.outputPath, {
+        expectedRequests: validRequestsOnly,
+        dataset: params.dataset,
+        enforceExactOrder: true,
+      })
+    : validateOfficialOutputCsvString(csvContent, {
+        expectedRequests: validRequestsOnly,
+        dataset: params.dataset,
+        enforceExactOrder: true,
+      });
+
+  return {
+    ...baseSummary,
+    csvContent,
+    outputValidation,
+    previewRows: enrichedRows.slice(0, 6),
+    usageLedger,
     executedAt: new Date().toISOString(),
     elapsedMs: Date.now() - started,
   };

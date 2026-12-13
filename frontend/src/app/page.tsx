@@ -27,17 +27,22 @@ async function resolveApiBase(): Promise<string> {
   return "http://127.0.0.1:3001";
 }
 
-async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 3500): Promise<T | null> {
-  try {
-    const res = await fetch(url, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 7000): Promise<T | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) {
+        return (await res.json()) as T;
+      }
+      if (res.status < 500) return null;
+    } catch {
+      // retry once on transient cold-start timeout
+    }
   }
+  return null;
 }
 
 async function loadLandingData() {

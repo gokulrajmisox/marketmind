@@ -18,8 +18,10 @@ import {
 } from './modules/export/csvExporter';
 import {
   runDeterministicOfficialCsvPipeline,
+  runOfficialCsvPipelineWithGenAi,
   validateOfficialOutputCsvFile,
 } from './modules/export/officialCsvExporter';
+import { renderUsageReportMarkdown } from './modules/llm/geminiClient';
 import { evaluateBenchmarkDecisions } from './modules/evaluation/evaluator';
 import { runControlledAblationStudy } from './modules/evaluation/ablationRunner';
 import {
@@ -95,13 +97,28 @@ async function main(): Promise<void> {
     if (format === 'official') {
       const dataset = await loadMountedHackerrankDataset(process.cwd());
       const rawCsv = fs.readFileSync(inputPath, 'utf-8');
-      const result = runDeterministicOfficialCsvPipeline({
+      const useLlm = flags['no-llm'] !== 'true';
+      const result = await runOfficialCsvPipelineWithGenAi({
         inputCsvContent: rawCsv,
         sourceName: path.basename(inputPath),
         datasetVersion: path.basename(path.dirname(inputPath)),
         dataset,
         outputPath,
+        useLlm,
       });
+
+      if (flags.usageOut && result.usageLedger) {
+        const usageOutPath = resolveSafeWorkspacePath(process.cwd(), flags.usageOut);
+        fs.mkdirSync(path.dirname(usageOutPath), { recursive: true });
+        fs.writeFileSync(
+          usageOutPath,
+          renderUsageReportMarkdown({
+            ledger: result.usageLedger,
+            requestsProcessed: result.casesProcessed,
+          }),
+          'utf-8',
+        );
+      }
 
       const { csvContent: _omitCsv, ...summary } = result;
       console.log(JSON.stringify({ command: 'run', format: 'official', outputPath, ...summary }, null, 2));

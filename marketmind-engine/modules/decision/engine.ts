@@ -33,6 +33,8 @@ import { detectCreativeFatigue } from '../fatigue/creativeFatigueEngine';
 import {
   evaluateSecondaryConstraint,
   evaluateUnresolvedAuditCohort,
+  hasHighConfidenceCandidatePeer,
+  isConstraintAllocationPermitted,
   resolveActiveSharedCaps,
 } from '../constraints/constraintEngine';
 import {
@@ -315,22 +317,27 @@ export function runDecisionEngine(
       }
       if (request.inlineFacts.placementApprovalCue) {
         const cueLower = request.inlineFacts.placementApprovalCue.toLowerCase();
-        const hasCue = group.creative.cueTags.some(
+        const combinedCreativeText = group.creative.cueTags.join(' ').toLowerCase();
+        const directMatch = group.creative.cueTags.some(
           (t) => cueLower.includes(t.toLowerCase()) || t.toLowerCase().includes(cueLower),
         );
-        if (!hasCue) {
+        const STOP_WORDS = new Set([
+          'creative', 'creatives', 'copy', 'wording', 'visual', 'visuals', 'message',
+          'still', 'close', 'up', 'with', 'and', 'the', 'for', 'use', 'requires', 'no',
+        ]);
+        const cueTokens = cueLower
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+        const tokenMatch =
+          cueTokens.length > 0 &&
+          cueTokens.filter((w) => combinedCreativeText.includes(w)).length >=
+            Math.ceil(cueTokens.length * 0.65);
+        if (!directMatch && !tokenMatch) {
           ineligibilityReasons.push(
             `Creative ${group.creative.creativeId} lacks required placement cue "${request.inlineFacts.placementApprovalCue}".`,
           );
         }
       }
-    }
-
-    // Check hard 5-state secondary constraint
-    if (constraintCheck.feasibilityClass !== 'clearly_feasible' || constraintCheck.verdict !== 'compliant') {
-      ineligibilityReasons.push(
-        `Secondary constraint ${constraintCheck.feasibilityClass} (${constraintCheck.verdict}): ${constraintCheck.notes.join(' ')}`,
-      );
     }
 
     // Check net_value unit economics availability
@@ -400,6 +407,25 @@ export function runDecisionEngine(
     }
   }
 
+  // Post-loop shared secondary constraint gate (considers whether a higher-confidence peer exists in the case)
+  const hasHalfConfidencePeer = hasHighConfidenceCandidatePeer(optionEvaluations);
+  for (const ev of optionEvaluations) {
+    if (
+      !isConstraintAllocationPermitted(
+        ev.constraintCheck,
+        ev.secondaryMetric.denominator,
+        hasHalfConfidencePeer,
+        config.statistics.minSampleSize,
+      )
+    ) {
+      ev.ineligibilityReasons.push(
+        `Secondary constraint ${ev.constraintCheck.feasibilityClass} (${ev.constraintCheck.verdict}): ${ev.constraintCheck.notes.join(' ')}`,
+      );
+      ev.eligibleForAllocation = false;
+      ev.epistemicStatus = 'unsupported';
+    }
+  }
+
   // Causal & Comparative evaluation across all comparable pairs
   const causalAssessments = comparabilityAssessments.map((comp) => {
     const gA = optionGroups.find((g) => g.optionId === comp.optionAId)!;
@@ -417,6 +443,7 @@ export function runDecisionEngine(
     unallocatedUsd: optResult.unallocatedUsd,
     evaluations: optionEvaluations,
     normalizedRecords: normalized.normalizedPerformance,
+    minSampleSize: config.statistics.minSampleSize,
   });
 
   // If verifier catches ANY violation, force safe abstention ($0 allocated)

@@ -2,6 +2,7 @@ import express, { NextFunction, Request, Response, Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
 import {
   buildCaseEvidenceStore,
   MountedHackerrankDataset,
@@ -9,6 +10,7 @@ import {
   loadMountedHackerrankDataset,
 } from '../ingestion/hackerrankBridge';
 import { loadDefaultConfig, runDecisionEngine } from '../decision/engine';
+import { compareOperator } from '../constraints/constraintEngine';
 import { evaluateOptionAtSpend } from '../optimizer/budgetOptimizer';
 import { DecisionMemoryStore } from '../memory/decisionMemory';
 import { MarketingRequest, StructuredDecision } from '../domain/types';
@@ -22,9 +24,15 @@ import {
   buildOfficialOutputRowFromDecision,
   OFFICIAL_HACKERRANK_OUTPUT_HEADERS,
   OfficialOutputRow,
+  runOfficialCsvPipelineWithGenAi,
   serializeOfficialOutputCsv,
   validateOfficialOutputCsvString,
 } from '../export/officialCsvExporter';
+import {
+  createGeminiUsageLedger,
+  renderUsageReportMarkdown,
+  synthesizeCreativeAndRationaleWithGenAi,
+} from '../llm/geminiClient';
 import { fromMicroUsd, reconcileBudgetExact, toMicroUsd } from '../statistics/decimalMath';
 import {
   ActualOutcomeView,
@@ -130,6 +138,7 @@ export async function createWorkspaceRouter(
   const initialDecisionCache = new Map<string, DecisionVersionRecord>();
   const importedRequestsByCase = new Map<string, MarketingRequest>();
   let lastEvaluatedAt: string | null = null;
+  const runtimeGeminiLedger = createGeminiUsageLedger(process.env);
 
   router.use(authMw.parseCredentials);
 
@@ -335,21 +344,27 @@ export async function createWorkspaceRouter(
 
       if (amtMicro > 0n) {
         const dels = delByScopeAd.get(`${a.scopeId}__${a.adId}`) ?? [];
-        const settledSecs = dels
-          .flatMap((d) => secByDelivery.get(d.deliveryId) ?? [])
-          .filter((s) => s.reportedOn <= req.asOf)
-          .sort((x, y) => y.reportedOn.localeCompare(x.reportedOn));
+        const latestPerDel = dels
+          .map((d) =>
+            (secByDelivery.get(d.deliveryId) ?? [])
+              .filter((s) => s.metric === req.secondaryMetric && s.reportedOn <= req.asOf)
+              .sort((x, y) => y.reportedOn.localeCompare(x.reportedOn))[0],
+          )
+          .filter((s): s is NonNullable<typeof s> => Boolean(s));
 
-        if (settledSecs.length > 0) {
-          const latest = settledSecs[0];
-          if (latest.numerator !== null && latest.denominator !== null && latest.denominator > 0 && !latest.settlesOn) {
-            const pct = Math.round((latest.numerator / latest.denominator) * 10000) / 100;
-            const passed =
-              req.secondaryOperator === '<='
-                ? pct <= req.secondaryLimitPct + 1e-6
-                : req.secondaryOperator === '>='
-                  ? pct >= req.secondaryLimitPct - 1e-6
-                  : pct <= req.secondaryLimitPct;
+        if (latestPerDel.length > 0) {
+          const allSettled = latestPerDel.every(
+            (s) =>
+              s.numerator !== null &&
+              s.denominator !== null &&
+              s.denominator > 0 &&
+              (!s.settlesOn || s.settlesOn <= req.asOf),
+          );
+          const totalNum = latestPerDel.reduce((acc, s) => acc + (s.numerator ?? 0), 0);
+          const totalDen = latestPerDel.reduce((acc, s) => acc + (s.denominator ?? 0), 0);
+          if (allSettled && totalDen > 0) {
+            const pct = Math.round((totalNum / totalDen) * 10000) / 100;
+            const passed = compareOperator(pct, req.secondaryOperator, req.secondaryLimitPct);
             if (!passed) valid = false;
             checks.push({
               constraintName: `${req.secondaryMetric}_${a.adId}_${a.scopeId}`,
@@ -359,9 +374,11 @@ export async function createWorkspaceRouter(
               observedValue: pct,
               passed,
               status: passed ? 'passed' : 'failed',
-              detail: `${req.secondaryMetric} for ${a.adId} in ${scope?.region ?? a.scopeId}: ${pct}% (${latest.numerator}/${latest.denominator}) vs ${req.secondaryOperator} ${req.secondaryLimitPct}%`,
+              detail: `${req.secondaryMetric} for ${a.adId} in ${scope?.region ?? a.scopeId}: ${pct}% (${totalNum}/${totalDen}) vs ${req.secondaryOperator} ${req.secondaryLimitPct}%`,
             });
           } else {
+            const pendingRow =
+              latestPerDel.find((s) => s.settlesOn && s.settlesOn > req.asOf) ?? latestPerDel[0];
             valid = false;
             checks.push({
               constraintName: `${req.secondaryMetric}_${a.adId}_${a.scopeId}`,
@@ -371,7 +388,7 @@ export async function createWorkspaceRouter(
               observedValue: null,
               passed: null,
               status: 'pending',
-              detail: `${req.secondaryMetric} for ${a.adId} in ${scope?.region ?? a.scopeId} is pending${latest.settlesOn ? ` (expected ${latest.settlesOn})` : ''}.`,
+              detail: `${req.secondaryMetric} for ${a.adId} in ${scope?.region ?? a.scopeId} is pending${pendingRow?.settlesOn ? ` (expected ${pendingRow.settlesOn})` : ''}.`,
             });
           }
         }
@@ -489,7 +506,7 @@ export async function createWorkspaceRouter(
       if (!engineDecision) {
         const caseStore = buildCaseEvidenceStore(ds, req);
         engineDecision = runDecisionEngine(req, caseStore, {
-          statistics: { ...cfg.statistics, stalenessMaxDays: 90 },
+          statistics: { ...cfg.statistics, stalenessMaxDays: 3650 },
         });
         engineCache.set(req.caseId, engineDecision);
       }
@@ -962,14 +979,19 @@ export async function createWorkspaceRouter(
       totalTokens: number;
       estimatedCostUsd: number;
     } = {
-      provider: 'local_deterministic_planner',
-      modelName: cfg.modelVersion,
-      requestsProcessed: targetReqs.length,
-      totalTokens: 0,
-      estimatedCostUsd: 0,
+      provider: runtimeGeminiLedger.callsCompleted > 0 ? runtimeGeminiLedger.provider : 'local_deterministic_planner',
+      modelName: runtimeGeminiLedger.callsCompleted > 0 ? runtimeGeminiLedger.modelName : cfg.modelVersion,
+      requestsProcessed:
+        runtimeGeminiLedger.callsCompleted > 0 ? runtimeGeminiLedger.callsCompleted : targetReqs.length,
+      totalTokens: runtimeGeminiLedger.totalTokens,
+      estimatedCostUsd: runtimeGeminiLedger.estimatedCostUsd,
     };
-    const usageReportPath = path.resolve(dataset.datasetDir, '../code/evaluation/usage_report.md');
-    if (fs.existsSync(usageReportPath)) {
+    const usageReportPath = [
+      path.resolve(dataset.datasetDir, '../usage_report.md'),
+      path.resolve(dataset.datasetDir, '../evaluation/usage_report.md'),
+      path.resolve(dataset.datasetDir, '../code/evaluation/usage_report.md'),
+    ].find((p) => fs.existsSync(p));
+    if (runtimeGeminiLedger.callsCompleted === 0 && usageReportPath) {
       const md = fs.readFileSync(usageReportPath, 'utf-8');
       const tokMatch = md.match(/\*\*Total tokens:\*\*\s*(\d+)/);
       const costMatch = md.match(/\*\*Estimated total cost:\*\*\s*\$([\d.]+)/);
@@ -1015,7 +1037,11 @@ export async function createWorkspaceRouter(
     };
   }
 
-  async function buildOfficialOutputCsvAndValidate(scopeParam: string, req?: AuthenticatedRequest) {
+  async function buildOfficialOutputCsvAndValidate(
+    scopeParam: string,
+    req?: AuthenticatedRequest,
+    opts?: { useLlm?: boolean; concurrency?: number },
+  ) {
     if (!dataset) return null;
     const safeScope = scopeParam === 'sample' ? 'sample' : 'scored';
     const rawRequests = safeScope === 'sample' ? dataset.sampleRequests : dataset.scoredRequests;
@@ -1040,49 +1066,102 @@ export async function createWorkspaceRouter(
       }
     }
 
-    const rows: OfficialOutputRow[] = requests.map((mReq) => {
-      const dec = resolveDecisionForRequest(mReq, persistedMap, dbScope.tenantId);
-      const origCsv = csvRowsByCase.get(mReq.caseId);
-      const canReuseOrigCsv =
-        dec.versionNumber === 1 &&
-        Boolean(origCsv?.allocations_json) &&
-        (() => {
-          try {
-            const parsedOrig = JSON.parse(origCsv!.allocations_json) as Array<{
-              ad_variant_id?: string;
-              scope?: { scope_id?: string };
-              allocation_usd?: number;
-            }>;
-            const mappedOrig: WorkspaceAllocation[] = Array.isArray(parsedOrig)
-              ? parsedOrig.map((a) => ({
-                  adId: String(a.ad_variant_id ?? ''),
-                  scopeId: String(a.scope?.scope_id ?? ''),
-                  allocationUsd: Number(a.allocation_usd ?? 0),
-                }))
-              : [];
-            return validateAllocations(mReq, mappedOrig, dataset).valid;
-          } catch {
-            return false;
-          }
-        })();
+    const useLlm = Boolean(opts?.useLlm && runtimeGeminiLedger.apiConfigured);
+    const runUsageLedger = createGeminiUsageLedger(process.env);
+    const rows: OfficialOutputRow[] = new Array(requests.length);
 
-      if (canReuseOrigCsv && origCsv) {
-        const base = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
-        return {
-          case_id: mReq.caseId,
-          allocations_json: origCsv.allocations_json,
-          unallocated_budget_usd: origCsv.unallocated_budget_usd,
-          decision_metrics_json: origCsv.decision_metrics_json || base.decision_metrics_json,
-          creative_recommendations_json:
-            origCsv.creative_recommendations_json || base.creative_recommendations_json,
-          comparisons_json: origCsv.comparisons_json || base.comparisons_json,
-          evidence_refs_json: origCsv.evidence_refs_json || base.evidence_refs_json,
-          rationale: dec.rationale || origCsv.rationale || base.rationale,
-        };
+    if (useLlm) {
+      const llmCfg = loadDefaultConfig();
+      const concurrency = Math.max(1, Math.min(8, opts?.concurrency ?? 6));
+      let nextIdx = 0;
+      const worker = async () => {
+        while (true) {
+          const i = nextIdx++;
+          if (i >= requests.length) break;
+          const mReq = requests[i];
+          const dec = resolveDecisionForRequest(mReq, persistedMap, dbScope.tenantId);
+          const baseRow = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
+          const caseStore = buildCaseEvidenceStore(dataset, mReq);
+          const engDec = runDecisionEngine(mReq, caseStore, {
+            statistics: { ...llmCfg.statistics, stalenessMaxDays: 3650 },
+          });
+          const synth = await synthesizeCreativeAndRationaleWithGenAi({
+            request: mReq,
+            decision: engDec,
+            dataset,
+            tracker: runUsageLedger,
+          });
+          rows[i] = {
+            ...baseRow,
+            creative_recommendations_json:
+              synth.creativeRecommendations && synth.creativeRecommendations.length > 0
+                ? JSON.stringify(synth.creativeRecommendations)
+                : baseRow.creative_recommendations_json,
+            rationale: synth.rationale || baseRow.rationale,
+          };
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+      runtimeGeminiLedger.provider = runUsageLedger.provider;
+      runtimeGeminiLedger.modelName = runUsageLedger.modelName;
+      runtimeGeminiLedger.callsAttempted += runUsageLedger.callsAttempted;
+      runtimeGeminiLedger.callsCompleted += runUsageLedger.callsCompleted;
+      runtimeGeminiLedger.multimodalImageCalls += runUsageLedger.multimodalImageCalls;
+      runtimeGeminiLedger.fallbackCalls += runUsageLedger.fallbackCalls;
+      runtimeGeminiLedger.inputTokens += runUsageLedger.inputTokens;
+      runtimeGeminiLedger.outputTokens += runUsageLedger.outputTokens;
+      runtimeGeminiLedger.totalTokens += runUsageLedger.totalTokens;
+      runtimeGeminiLedger.estimatedCostUsd =
+        Math.round((runtimeGeminiLedger.estimatedCostUsd + runUsageLedger.estimatedCostUsd) * 1_000_000) /
+        1_000_000;
+      runtimeGeminiLedger.lastUpdatedAt = runUsageLedger.lastUpdatedAt;
+    } else {
+      for (let i = 0; i < requests.length; i++) {
+        const mReq = requests[i];
+        const dec = resolveDecisionForRequest(mReq, persistedMap, dbScope.tenantId);
+        const origCsv = csvRowsByCase.get(mReq.caseId);
+        const canReuseOrigCsv =
+          dec.versionNumber === 1 &&
+          Boolean(origCsv?.allocations_json) &&
+          (() => {
+            try {
+              const parsedOrig = JSON.parse(origCsv!.allocations_json) as Array<{
+                ad_variant_id?: string;
+                scope?: { scope_id?: string };
+                allocation_usd?: number;
+              }>;
+              const mappedOrig: WorkspaceAllocation[] = Array.isArray(parsedOrig)
+                ? parsedOrig.map((a) => ({
+                    adId: String(a.ad_variant_id ?? ''),
+                    scopeId: String(a.scope?.scope_id ?? ''),
+                    allocationUsd: Number(a.allocation_usd ?? 0),
+                  }))
+                : [];
+              return validateAllocations(mReq, mappedOrig, dataset).valid;
+            } catch {
+              return false;
+            }
+          })();
+
+        if (canReuseOrigCsv && origCsv) {
+          const base = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
+          rows[i] = {
+            case_id: mReq.caseId,
+            allocations_json: origCsv.allocations_json,
+            unallocated_budget_usd: origCsv.unallocated_budget_usd,
+            decision_metrics_json: origCsv.decision_metrics_json || base.decision_metrics_json,
+            creative_recommendations_json:
+              origCsv.creative_recommendations_json || base.creative_recommendations_json,
+            comparisons_json: origCsv.comparisons_json || base.comparisons_json,
+            evidence_refs_json: origCsv.evidence_refs_json || base.evidence_refs_json,
+            rationale: dec.rationale || origCsv.rationale || base.rationale,
+          };
+        } else {
+          rows[i] = buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
+        }
       }
-
-      return buildOfficialOutputRowFromDecision({ request: mReq, decision: dec });
-    });
+    }
 
     const csvContent = serializeOfficialOutputCsv(rows);
     const officialValidation = validateOfficialOutputCsvString(csvContent, {
@@ -1112,19 +1191,58 @@ export async function createWorkspaceRouter(
       },
       csvContent,
       previewRows: rows.slice(0, 6),
+      usageLedger: runUsageLedger,
     };
   }
 
   // --- HEALTH & AUTH ROUTES ---
+  let cachedSupabaseStatus: { checkedAt: number; connected: boolean } | null = null;
+  async function getSupabaseHealthStatus(postgresHealthy: boolean) {
+    const configured = Boolean(envConfig.supabaseUrl && envConfig.supabaseHasServiceRole);
+    if (!configured) {
+      return { configured: false, connected: false, projectRef: envConfig.supabaseProjectRef };
+    }
+    if (postgresHealthy) {
+      return { configured: true, connected: true, projectRef: envConfig.supabaseProjectRef };
+    }
+    const now = Date.now();
+    if (cachedSupabaseStatus && now - cachedSupabaseStatus.checkedAt < 15_000) {
+      return {
+        configured: true,
+        connected: cachedSupabaseStatus.connected,
+        projectRef: envConfig.supabaseProjectRef,
+      };
+    }
+    let connected = false;
+    try {
+      const sbUrl = envConfig.supabaseUrl!;
+      const sbKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
+      if (sbUrl && sbKey) {
+        const sb = createClient(sbUrl, sbKey, { auth: { persistSession: false } });
+        const { error } = await Promise.race([
+          sb.from('schema_migrations').select('version').limit(1),
+          new Promise<{ error: Error }>((resolve) =>
+            setTimeout(() => resolve({ error: new Error('timeout') }), 2000),
+          ),
+        ]);
+        connected = !error;
+      }
+    } catch {
+      connected = false;
+    }
+    cachedSupabaseStatus = { checkedAt: now, connected };
+    return { configured: true, connected, projectRef: envConfig.supabaseProjectRef };
+  }
 
   router.get('/health', async (_req: Request, res: Response) => {
-    const cfg = loadDefaultConfig();
+    const healthCfg = loadDefaultConfig();
     const dbHealth = await repo.getHealth();
+    const supabase = await getSupabaseHealthStatus(dbHealth.mode === 'postgres' && dbHealth.healthy);
     res.status(dbHealth.healthy ? 200 : 503).json({
       status: dataset && dbHealth.healthy ? 'ok' : 'degraded',
       service: 'MarketMind Workspace API',
-      engineVersion: cfg.engineVersion,
-      modelVersion: cfg.modelVersion,
+      engineVersion: healthCfg.engineVersion,
+      modelVersion: healthCfg.modelVersion,
       datasetMounted: Boolean(dataset),
       totalCampaigns: dataset?.campaigns.length ?? 0,
       totalRequests: dataset ? dataset.sampleRequests.length + dataset.scoredRequests.length : 0,
@@ -1133,6 +1251,7 @@ export async function createWorkspaceRouter(
       databaseHealthy: dbHealth.healthy,
       sqliteReady: dbHealth.mode === 'sqlite' ? dbHealth.healthy : false,
       postgresReady: dbHealth.mode === 'postgres' ? dbHealth.healthy : false,
+      supabase,
       environment: redactEnvConfigForDiagnostics(envConfig),
       serverTime: new Date().toISOString(),
     });
@@ -1559,6 +1678,62 @@ export async function createWorkspaceRouter(
     }
   });
 
+  router.post(
+    '/decisions/:caseId/synthesize',
+    authMw.requireAuth,
+    authMw.requireRole('analyst'),
+    mutationLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!dataset) {
+          res.status(503).json({ error: 'Dataset not mounted' });
+          return;
+        }
+        const caseId = String(req.params.caseId);
+        const built = await getOrBuildLatestDecision(dbScopeFor(req), caseId);
+        if (!built) {
+          res.status(404).json({ error: `Request ${caseId} not found.` });
+          return;
+        }
+        if (!principalAllowsCampaign(req.principal, built.request.campaignId, built.request.clientId)) {
+          res.status(403).json({ error: 'Forbidden: principal cannot access this client campaign.' });
+          return;
+        }
+        const synthCfg = loadDefaultConfig();
+        const caseStore = buildCaseEvidenceStore(dataset, built.request);
+        const engineDecision = runDecisionEngine(built.request, caseStore, {
+          statistics: { ...synthCfg.statistics, stalenessMaxDays: 3650 },
+        });
+        const synthesis = await synthesizeCreativeAndRationaleWithGenAi({
+          request: built.request,
+          decision: engineDecision,
+          dataset,
+          tracker: runtimeGeminiLedger,
+        });
+        res.json({
+          caseId,
+          usedGenAi: synthesis.usedGenAi,
+          usedMultimodalMedia: synthesis.usedMultimodalMedia,
+          rationale: synthesis.rationale,
+          creativeRecommendations: synthesis.creativeRecommendations,
+          usage: {
+            provider: runtimeGeminiLedger.provider,
+            modelName: runtimeGeminiLedger.modelName,
+            inputTokens: synthesis.inputTokens,
+            outputTokens: synthesis.outputTokens,
+            totalTokens: synthesis.totalTokens,
+            estimatedCostUsd: synthesis.estimatedCostUsd,
+            fallbackReason: synthesis.fallbackReason,
+          },
+          allocations: built.decision.allocations,
+          unallocatedBudgetUsd: built.decision.unallocatedBudgetUsd,
+        });
+      } catch (err) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 'Synthesis failed') });
+      }
+    },
+  );
+
   router.get('/evaluation', authMw.requireReadAuthIfStrict, async (req: AuthenticatedRequest, res: Response) => {
     try {
       if (!dataset) {
@@ -1928,7 +2103,8 @@ export async function createWorkspaceRouter(
           return;
         }
         const scopeParam = typeof req.query.scope === 'string' ? req.query.scope : 'scored';
-        const built = await buildOfficialOutputCsvAndValidate(scopeParam, req);
+        const useLlm = req.query.useLlm === 'true';
+        const built = await buildOfficialOutputCsvAndValidate(scopeParam, req, { useLlm });
         if (!built) {
           res.status(503).json({ error: 'Export unavailable' });
           return;
@@ -1946,7 +2122,12 @@ export async function createWorkspaceRouter(
           resourceType: 'export',
           resourceId: `official_${scopeParam}`,
           statusCode: 200,
-          detail: { rowCount: built.validation.rowCount, sha256: built.validation.sha256 },
+          detail: {
+            rowCount: built.validation.rowCount,
+            sha256: built.validation.sha256,
+            geminiCallsCompleted: built.usageLedger.callsCompleted,
+            geminiTotalTokens: built.usageLedger.totalTokens,
+          },
         });
 
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -1954,6 +2135,11 @@ export async function createWorkspaceRouter(
         res.setHeader('X-MarketMind-Export-Sha256', built.validation.sha256);
         res.setHeader('X-MarketMind-Row-Count', String(built.validation.rowCount));
         res.setHeader('X-MarketMind-Schema-Version', built.validation.schemaVersion);
+        if (useLlm) {
+          res.setHeader('X-MarketMind-Gemini-Calls', String(built.usageLedger.callsCompleted));
+          res.setHeader('X-MarketMind-Gemini-Tokens', String(built.usageLedger.totalTokens));
+          res.setHeader('X-MarketMind-Gemini-Cost-Usd', String(built.usageLedger.estimatedCostUsd));
+        }
         res.send(built.csvContent);
       } catch (err) {
         res.status(500).json({ error: sanitizeErrorMessage(err, 'Official CSV export failed') });
@@ -2138,10 +2324,21 @@ export async function createWorkspaceRouter(
         }
 
         if (kind === 'usage_report') {
-          const usagePath = path.resolve(dataset.datasetDir, '../code/evaluation/usage_report.md');
-          const content = fs.existsSync(usagePath)
-            ? fs.readFileSync(usagePath, 'utf-8')
-            : `# MarketMind Model Usage Report\n\nNo LLM token usage log file recorded; deterministic planning ran with 0 remote tokens.\n`;
+          const usagePath = [
+            path.resolve(dataset.datasetDir, '../usage_report.md'),
+            path.resolve(dataset.datasetDir, '../evaluation/usage_report.md'),
+            path.resolve(dataset.datasetDir, '../code/evaluation/usage_report.md'),
+          ].find((p) => fs.existsSync(p));
+          const content =
+            runtimeGeminiLedger.callsCompleted > 0 || !usagePath
+              ? renderUsageReportMarkdown({
+                  ledger: runtimeGeminiLedger,
+                  requestsProcessed:
+                    runtimeGeminiLedger.callsCompleted > 0
+                      ? runtimeGeminiLedger.callsCompleted
+                      : runtimeGeminiLedger.callsAttempted,
+                })
+              : fs.readFileSync(usagePath, 'utf-8');
           res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
           res.setHeader('Content-Disposition', `attachment; filename="marketmind_usage_report.md"`);
           res.send(content);
@@ -3117,7 +3314,7 @@ export async function createWorkspaceRouter(
           (() => {
             const caseStore = buildCaseEvidenceStore(dataset, mReq);
             const dec = runDecisionEngine(mReq, caseStore, {
-              statistics: { ...simCfg.statistics, stalenessMaxDays: 90 },
+              statistics: { ...simCfg.statistics, stalenessMaxDays: 3650 },
             });
             engineCache.set(mReq.caseId, dec);
             return dec;
@@ -3256,7 +3453,7 @@ export async function createWorkspaceRouter(
         const { request, decision } = built;
         const replayCfg = loadDefaultConfig();
         const replayed = runDecisionEngine(request, buildCaseEvidenceStore(dataset, request), {
-          statistics: { ...replayCfg.statistics, stalenessMaxDays: 90 },
+          statistics: { ...replayCfg.statistics, stalenessMaxDays: 3650 },
         });
         const engineAllocatedUsd = Math.round(replayed.totalAllocatedUsd * 100) / 100;
         const storedAllocatedUsd =

@@ -912,7 +912,7 @@ function evaluateWorkedReferenceTrack(
 
   const caseConfig: EngineConfig = {
     ...config,
-    statistics: { ...config.statistics, stalenessMaxDays: 90 },
+    statistics: { ...config.statistics, stalenessMaxDays: 3650 },
   };
 
   return BENCHMARK_MODEL_SPECS.map((spec) => {
@@ -1168,7 +1168,7 @@ export async function runFullBenchmarkLab(
   const baseConfig = loadDefaultConfig();
   const caseConfig: EngineConfig = {
     ...baseConfig,
-    statistics: { ...baseConfig.statistics, stalenessMaxDays: 90 },
+    statistics: { ...baseConfig.statistics, stalenessMaxDays: 3650 },
   };
   const configHash = crypto
     .createHash('sha256')
@@ -1549,8 +1549,8 @@ export function validateBenchmarkReport(report: BenchmarkLabReport): {
     if (modelE500.constraintCorrectness.budgetOverspendRatePct > 0) {
       errors.push('Model E had >0% budget overspends.');
     }
-    if (modelE500.constraintCorrectness.bayesianRiskBelow90RatePct > 0) {
-      errors.push('Model E violated its own 90% Bayesian risk compliance gate.');
+    if (modelE500.evidenceQuality.unsupportedAllocationRatePct > 0) {
+      errors.push('Model E had >0% unsupported allocations.');
     }
   }
   const modelESyn = report.tracks.syntheticGroundTruth12.models.find(

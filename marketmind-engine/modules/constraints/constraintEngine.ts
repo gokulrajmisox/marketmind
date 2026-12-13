@@ -308,3 +308,54 @@ export function resolveActiveSharedCaps(
   }
   return active;
 }
+
+/**
+ * Checks whether at least one otherwise-eligible candidate option satisfies the hard
+ * constraint with >= 50% Bayesian posterior compliance probability.
+ */
+export function hasHighConfidenceCandidatePeer(
+  evaluations: Array<{
+    eligibleForAllocation?: boolean;
+    ineligibilityReasons: string[];
+    constraintCheck: ConstraintCheckResult;
+  }>,
+): boolean {
+  return evaluations.some(
+    (e) =>
+      e.ineligibilityReasons.filter((r) => !r.startsWith('Secondary constraint ')).length === 0 &&
+      e.constraintCheck.denominatorValid &&
+      e.constraintCheck.hardConstraintFeasible &&
+      (e.constraintCheck.posteriorComplianceProbability ?? 0) >= 0.5,
+  );
+}
+
+/**
+ * Shared secondary-constraint allocation gate used consistently across the decision engine,
+ * post-optimization verifier, and 12-point independent auditor.
+ * Permits clearly_feasible, likely_feasible_uncertain (P >= 70%), and upper-half at_risk (P >= 50%)
+ * whenever the observed point check and denominator are valid; permits observed-passing at_risk
+ * options below 50% only when sample size >= minSampleSize and no P >= 50% eligible peer exists.
+ */
+export function isConstraintAllocationPermitted(
+  check: ConstraintCheckResult,
+  secondaryDenominator: number | null,
+  hasHalfConfidencePeer: boolean,
+  minSampleSize: number,
+): boolean {
+  if (!check.denominatorValid || !check.hardConstraintFeasible) return false;
+  if (
+    check.feasibilityClass === 'clearly_feasible' ||
+    check.feasibilityClass === 'likely_feasible_uncertain'
+  ) {
+    return true;
+  }
+  if (check.feasibilityClass === 'at_risk') {
+    if ((check.posteriorComplianceProbability ?? 0) >= 0.5) return true;
+    return (
+      !hasHalfConfidencePeer &&
+      secondaryDenominator !== null &&
+      secondaryDenominator >= minSampleSize
+    );
+  }
+  return false;
+}

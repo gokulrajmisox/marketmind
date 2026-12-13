@@ -561,7 +561,7 @@ export async function loadMountedHackerrankDataset(workspaceRoot: string): Promi
     clientId: inferClientId(c.campaignId),
     version: 'v1',
     format: c.mediaType === 'text_only' ? 'text' : c.mediaType,
-    cueTags: c.cta ? [c.cta] : [],
+    cueTags: buildCreativeCueTags(c),
     placementApproved: c.adSource === 'campaign',
     effectiveDate: '2026-01-01',
   }));
@@ -650,6 +650,36 @@ export async function loadMountedHackerrankDataset(workspaceRoot: string): Promi
   };
 }
 
+function buildCreativeCueTags(c: CreativeAssetItem): string[] {
+  const tags: string[] = [];
+  if (c.cta && c.cta.trim()) tags.push(c.cta.trim());
+  if (c.adCopy && c.adCopy.trim()) tags.push(c.adCopy.trim());
+  for (const mp of c.mediaPaths) {
+    const base = path
+      .basename(mp, path.extname(mp))
+      .replace(/-\d+$/, '')
+      .trim();
+    if (base) {
+      tags.push(base);
+      tags.push(base.replace(/[-_]+/g, ' '));
+    }
+  }
+  return Array.from(new Set(tags));
+}
+
+function parseLimitFinanceTerms(reason: string | undefined): {
+  contributionUsd?: number;
+  quotedBlockBudgetUsd?: number;
+} {
+  if (!reason) return {};
+  const contribMatch = reason.match(/contribution\s+(?:is\s+)?\$([0-9]+(?:\.[0-9]+)?)/i);
+  const blockMatch = reason.match(/full\s+\$([0-9]+(?:\.[0-9]+)?)\s+booking/i);
+  return {
+    contributionUsd: contribMatch ? Number(contribMatch[1]) : undefined,
+    quotedBlockBudgetUsd: blockMatch ? Number(blockMatch[1]) : undefined,
+  };
+}
+
 export function hashEvidencePayload(payload: unknown): string {
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
 }
@@ -706,7 +736,7 @@ export function buildCaseEvidenceStore(
       clientId: request.clientId,
       version: 'v1',
       format: c.mediaType === 'text_only' ? 'text' : c.mediaType,
-      cueTags: c.cta ? [c.cta] : [],
+      cueTags: buildCreativeCueTags(c),
       placementApproved: c.adSource === 'campaign',
       effectiveDate: '2026-01-01',
     }));
@@ -742,7 +772,7 @@ export function buildCaseEvidenceStore(
     if (!scope || !ad) continue;
     if (ad.campaignId !== request.campaignId) continue;
 
-    // Resolve latest outcome report <= asOf matching successEvent (preferring settled over pending)
+    // Resolve latest published outcome snapshot <= asOf matching successEvent (tie-break: settled first)
     const matchingOutcomes = dataset.outcomes
       .filter(
         (o) =>
@@ -752,14 +782,15 @@ export function buildCaseEvidenceStore(
           o.event === request.successEvent,
       )
       .sort((a, b) => {
+        const cmpDate = b.reportedOn.localeCompare(a.reportedOn);
+        if (cmpDate !== 0) return cmpDate;
         const aSettled = a.count !== null && (a.settlesOn === null || a.settlesOn <= request.asOf) ? 1 : 0;
         const bSettled = b.count !== null && (b.settlesOn === null || b.settlesOn <= request.asOf) ? 1 : 0;
-        if (bSettled !== aSettled) return bSettled - aSettled;
-        return b.reportedOn.localeCompare(a.reportedOn);
+        return bSettled - aSettled;
       });
     const primaryOutcome = matchingOutcomes[0] ?? null;
 
-    // Resolve latest secondary report <= asOf matching secondaryMetric (preferring settled over pending)
+    // Resolve latest published secondary snapshot <= asOf matching secondaryMetric (tie-break: settled first)
     const matchingSecondaries = dataset.secondaries
       .filter(
         (s) =>
@@ -768,6 +799,8 @@ export function buildCaseEvidenceStore(
           s.metric === request.secondaryMetric,
       )
       .sort((a, b) => {
+        const cmpDate = b.reportedOn.localeCompare(a.reportedOn);
+        if (cmpDate !== 0) return cmpDate;
         const aSettled =
           a.numerator !== null &&
           a.denominator !== null &&
@@ -780,8 +813,7 @@ export function buildCaseEvidenceStore(
           (b.settlesOn === null || b.settlesOn <= request.asOf)
             ? 1
             : 0;
-        if (bSettled !== aSettled) return bSettled - aSettled;
-        return b.reportedOn.localeCompare(a.reportedOn);
+        return bSettled - aSettled;
       });
     const delSec = matchingSecondaries[0] ?? null;
 
@@ -806,6 +838,7 @@ export function buildCaseEvidenceStore(
     const lim = activeLimitByKey.get(`${d.scopeId}__${d.adId}`);
     const adCap = lim?.maxSpendUsd !== null && lim?.maxSpendUsd !== undefined ? lim.maxSpendUsd : undefined;
     const marketCap = scope.maxSpendUsd !== null && scope.maxSpendUsd !== undefined ? scope.maxSpendUsd : undefined;
+    const financeTerms = parseLimitFinanceTerms(lim?.reason);
 
     performanceRecords.push({
       recordId: d.deliveryId,
@@ -833,10 +866,11 @@ export function buildCaseEvidenceStore(
       secondaryMetricName: delSec?.metric ?? request.secondaryMetric,
       secondaryNumerator: delSec?.numerator ?? null,
       secondaryDenominator: delSec?.denominator ?? null,
-      outcomeValueUsd: request.outcomeValueUsd ?? undefined,
+      outcomeValueUsd: request.outcomeValueUsd ?? financeTerms.contributionUsd ?? undefined,
       incentiveCostUsd: request.incentiveCostUsd ?? undefined,
       adBudgetCapUsd: adCap,
       marketBudgetCapUsd: marketCap,
+      quotedBlockBudgetUsd: financeTerms.quotedBlockBudgetUsd,
       experimentId: ab?.comparisonId,
       experimentArm: ab ? (ab.armId.endsWith('01') ? 'control' : 'treatment') : undefined,
       randomized: Boolean(ab),

@@ -5,7 +5,11 @@ import {
   NormalizedPerformanceRecord,
   OptionEvaluation,
 } from '../domain/types';
-import { resolveActiveSharedCaps } from '../constraints/constraintEngine';
+import {
+  hasHighConfidenceCandidatePeer,
+  isConstraintAllocationPermitted,
+  resolveActiveSharedCaps,
+} from '../constraints/constraintEngine';
 import { roundTo } from '../statistics/mathUtils';
 
 /**
@@ -20,8 +24,17 @@ export function verifyDecisionIndependently(params: {
   unallocatedUsd: number;
   evaluations: OptionEvaluation[];
   normalizedRecords: NormalizedPerformanceRecord[];
+  minSampleSize?: number;
 }): IndependentValidationReport {
-  const { request, allocations, unallocatedUsd, evaluations, normalizedRecords } = params;
+  const {
+    request,
+    allocations,
+    unallocatedUsd,
+    evaluations,
+    normalizedRecords,
+    minSampleSize = 10,
+  } = params;
+  const hasHalfConfidencePeer = hasHighConfidenceCandidatePeer(evaluations);
 
   const budgetViolations: string[] = [];
   const constraintViolations: string[] = [];
@@ -67,9 +80,16 @@ export function verifyDecisionIndependently(params: {
       );
     }
 
-    if (ev.constraintCheck.verdict !== 'compliant') {
+    if (
+      !isConstraintAllocationPermitted(
+        ev.constraintCheck,
+        ev.secondaryMetric.denominator,
+        hasHalfConfidencePeer,
+        minSampleSize,
+      )
+    ) {
       constraintViolations.push(
-        `Hard secondary constraint failed on allocated option ${item.optionId}: verdict=${ev.constraintCheck.verdict}.`,
+        `Hard secondary constraint failed on allocated option ${item.optionId}: feasibilityClass=${ev.constraintCheck.feasibilityClass}, verdict=${ev.constraintCheck.verdict}.`,
       );
     }
 

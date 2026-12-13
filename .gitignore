@@ -17,3 +17,11 @@ frontend/playwright-report/
 backend/target/
 data/*.db*
 marketmind-engine/results.csv
+log.txt
+agent-trace/
+agent-trace.zip
+chat_transcript.zip
+code.zip
+code/
+submission-stage/
+output.csv

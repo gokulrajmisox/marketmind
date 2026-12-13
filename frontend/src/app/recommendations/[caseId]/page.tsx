@@ -473,7 +473,7 @@ export default function RecommendationReviewPage({
                 transition={{ duration: prefersReduced ? 0.04 : 0.24, ease: EASE_OUT }}
                 className="overflow-hidden"
               >
-                <div className="mm-surface rounded-lg p-6 border-[var(--border-strong)] space-y-5">
+                <div className="mm-surface rounded-lg p-6 pb-8 border-[var(--border-strong)] space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
                     <div>
                       <h2 className="text-sm font-semibold">Adjust Budget Distribution</h2>
@@ -505,7 +505,7 @@ export default function RecommendationReviewPage({
                       );
 
                       const updateVal = (amount: number) => {
-                        const clean = Math.max(0, amount || 0);
+                        const clean = Number.isFinite(amount) ? Math.max(0, Math.round(amount * 100) / 100) : 0;
                         const filtered = draftAllocs.filter(
                           (a) => !(a.adId === perf.adId && a.scopeId === perf.scopeId),
                         );
@@ -590,7 +590,7 @@ export default function RecommendationReviewPage({
                     </div>
                   )}
 
-                  <div className="flex justify-end gap-2 pt-2 border-t">
+                  <div className="flex justify-end gap-2 pt-4 pb-1 border-t">
                     <TactileButton variant="secondary" onClick={() => setModifyOpen(false)}>
                       Cancel
                     </TactileButton>
